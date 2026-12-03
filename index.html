@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>HACCP Kitchen Log – paperless food safety records</title>
+<meta name="description" content="Free, offline, paperless HACCP records for restaurants and cafés: temperatures, deliveries, cooking, cooling, cleaning, allergens and inspection reports.">
+<meta name="theme-color" content="#12305a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">✓</span><div><b id="biz">HACCP Kitchen Log</b><small>paperless food safety records</small></div></div>
+  <label class="who">👤 <select id="who" aria-label="Who is recording"></select></label>
+</header>
+<nav>
+  <a href="#today">Today</a><a href="#record">Record</a><a href="#history">History</a><a href="#report">Report</a><a href="#allergens">Allergens</a><a href="#setup">Setup</a>
+</nav>
+<main id="view"></main>
+<div id="toast" role="status"></div>
+<noscript>This app needs JavaScript.</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
