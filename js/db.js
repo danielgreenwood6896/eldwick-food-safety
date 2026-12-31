@@ -34,3 +34,5 @@ export async function clearAll() {
 export async function persist() {
   try { return navigator.storage && navigator.storage.persist ? await navigator.storage.persist() : false; } catch { return false; }
 }
+// New records are added rather than silently replacing an existing ID.
+export const add = rec => tx("records", "readwrite", s => s.add(rec));
