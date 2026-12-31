@@ -10,4 +10,4 @@ This is a static HTML, CSS and JavaScript PWA, with a service worker scoped to i
 
 ## Job 3 development work
 
-An experimental, separately configured backend is being developed in `server/` on the Job 3 branch. It is **not integrated with this frontend or deployed**. The existing application still uses browser-local data. See `server/README.md` for implemented endpoints, tests and critical limitations; do not use real records.
+The Job 3 branch includes an experimental Flask/SQLite backend and a separate central development interface served by that backend at `/central`. The existing GitHub Pages frontend remains browser-local and is not connected to central mode; its records are not automatically read, moved or cleared. Central mode is not deployed or production-ready. See `server/README.md` for local synthetic testing, implemented functionality and critical limitations; do not use real records.
