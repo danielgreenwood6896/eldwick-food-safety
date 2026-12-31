@@ -1,2 +1,11 @@
 __pycache__/
 .DS_Store
+
+# Development-only environment, databases and private configuration
+.venv/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+.env
+.pytest_cache/

@@ -7,3 +7,7 @@ The four operational areas maintain separate configurations and records on each 
 Opening and closing checklists can be edited on this device without code. Each change creates a version with a demonstration identity; submitted checklist records contain their version, questions and answers. There is no authenticated identity or role-based manager restriction. Reports are filtered to the selected area and support browser printing. Training outside the selected date range is shown separately as supporting history.
 
 This is a static HTML, CSS and JavaScript PWA, with a service worker scoped to its application path. It is intended for GitHub Pages. Setup has example content that must not be treated as approved procedures. There is no central database, authentication or scheduled notification service. The original upstream licence and copyright are preserved in `LICENSE`.
+
+## Job 3 development work
+
+An experimental, separately configured backend is being developed in `server/` on the Job 3 branch. It is **not integrated with this frontend or deployed**. The existing application still uses browser-local data. See `server/README.md` for implemented endpoints, tests and critical limitations; do not use real records.
