@@ -200,3 +200,11 @@ def test_owner_audit_and_completed_task_survives_later_deactivation(ctx):
     assert c.get('/api/audit',headers=headers(a)).status_code==200
     assert c.get('/api/audit',headers=headers(t['staff'])).status_code==403
     assert c.get('/api/audit',headers=headers(t['manager'])).status_code==403
+
+def test_today_uses_original_task_snapshot_after_edit_or_deactivation(ctx):
+    c=ctx['client'];a=ctx['admin'];t=ctx['tokens']
+    task=c.post(P+'/tasks',headers=headers(a),json={'title':'Original task','category':'opening','recurrence':'daily','deadline':'10:30'}).json['id']
+    assert c.post(P+f'/tasks/{task}/complete',headers=headers(t['staff']),json={'passed':True}).status_code==201
+    assert c.post(P+f'/tasks/{task}/edit',headers=headers(a),json={'title':'New task','deadline':'11:30','active':False}).status_code==204
+    shown=next(x for x in c.get(P+'/tasks/today',headers=headers(a)).json if x['id']==task)
+    assert shown['title']=='Original task' and shown['deadline']=='10:30' and shown['status']=='COMPLETE'
