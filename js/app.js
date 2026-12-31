@@ -361,7 +361,7 @@ async function onClick(e) {
   if (act === "selectSite") { await loadSite(b.dataset.site); location.hash="#today"; route(); return; }
   if (act === "qMove" || act === "qToggle") { await changeQuestion(b); return; }
   if (act === "print") window.print();
-  if (act === "demo") { await loadDemo(); toast("Demo data loaded"); location.hash = "#today"; route(); }
+  if (act === "demo") { try { const loaded=await loadDemo(); toast(loaded ? "Demo data loaded" : "Demo data already exists; no second copy added"); location.hash = "#today"; route(); } catch (error) { console.error("Demo load failed",error); toast("Demo load did not finish. Existing records were retained; retry on this device.",true); } }
   if (act === "wipe") { $("#wipeBox").innerHTML = `<p class="warn">This permanently deletes all records on this device. Type <b>ERASE</b> to confirm.</p><div class="row"><input id="wipeTxt"><button class="btn danger" data-act="wipe2">Erase</button></div>`; }
   if (act === "wipe2" && $("#wipeTxt").value === "ERASE") { await db.clearAll(); localStorage.removeItem("hkl-user"); localStorage.removeItem("eldwick-site"); location.hash = "#sites"; location.reload(); }
   if (act === "addRow") { const k = b.dataset.list; const blank = { staff: { name: "", role: "" }, units: { name: "", type: "fridge" }, suppliers: { name: "", products: "", contact: "" }, cleaning: { task: "", freq: "daily" } }[k];
@@ -416,14 +416,37 @@ document.addEventListener("submit", async e => {
 
 /* ------------------------------------------------------------------ helpers */
 async function loadDemo() {
+  // Refresh after a previous partial attempt; never replace an existing record.
+  allRecords=await db.getAll(); records=allRecords.filter(r=>r.siteId===siteId);
+  // Old demo sets have no stable source IDs: leave them untouched rather than guessing.
+  if (setup.demoLoadedV1 || records.some(r=>r.syntheticDemo && !r.demoSourceId)) return false;
   const d=demoData(), maps={};
   for(const key of ['staff','units','cleaning']) {
-    maps[key]={}; for(const item of d.setup[key]) { const copy=structuredClone(item), original=copy.id; copy.id='synthetic-'+uid(); maps[key][original]=copy.id; setup[key].push(copy); }
+    maps[key]={};
+    for(const item of d.setup[key]) {
+      const demoKey=`eldwick-demo-v1:${key}:${item.id}`;
+      let existing=setup[key].find(x=>x.demoKey===demoKey);
+      if (!existing) {
+        existing=structuredClone(item); existing.id=uid(); existing.demoKey=demoKey;
+        // Clearly distinguish examples from similarly named existing equipment and tasks.
+        if (key==='units') existing.name=`[DEMO] ${existing.name}`;
+        if (key==='cleaning') existing.task=`[DEMO] ${existing.task}`;
+        setup[key].push(existing);
+      }
+      maps[key][item.id]=existing.id;
+    }
   }
   for(const key of ['suppliers','menu']) for(const item of d.setup[key]) if(!setup[key].some(x=>x.name===item.name)) setup[key].push(structuredClone(item));
   await saveSetup();
+  const existingIds=new Set(allRecords.map(r=>r.id));
   for(const r of d.records) {
-    const rec=structuredClone(r);rec.id=uid();rec.siteId=siteId;rec.syntheticDemo=true;rec.by=maps.staff[rec.by]||rec.by;
+    const rec=structuredClone(r), sourceId=rec.id; rec.id=`eldwick-demo-v1:${siteId}:${sourceId}`;
+    if (existingIds.has(rec.id)) {
+      const prior=allRecords.find(x=>x.id===rec.id);
+      if (!prior.syntheticDemo || prior.demoSourceId!==sourceId || prior.siteId!==siteId) throw new Error('Demo record ID collision; no existing record was changed');
+      continue;
+    }
+    rec.demoSourceId=sourceId; rec.siteId=siteId; rec.syntheticDemo=true; rec.by=maps.staff[rec.by]||rec.by;
     if(rec.data.unit)rec.data.unit=maps.units[rec.data.unit]||rec.data.unit;
     if(rec.data.task)rec.data.task=maps.cleaning[rec.data.task]||rec.data.task;
     if(rec.data.trainee)rec.data.trainee=maps.staff[rec.data.trainee]||rec.data.trainee;
@@ -431,10 +454,13 @@ async function loadDemo() {
       const questions=rec.data._items.map((text,i)=>({id:'synthetic-'+i,text,active:true,mandatory:true,recurrence:'daily'}));
       rec.checklistVersion='synthetic-demo';rec.checklistSnapshot={version:'synthetic-demo',at:rec.at,actor:'Synthetic demo generator',change:'Generated historical demo checklist',questions};rec.checklistQuestions=structuredClone(questions);
     }
-    await db.add(rec);
+    await db.add(rec); existingIds.add(rec.id);
   }
+  setup.demoLoadedV1=true;
+  try { await saveSetup(); } catch (error) { delete setup.demoLoadedV1; throw error; }
   allRecords=await db.getAll();records=allRecords.filter(r=>r.siteId===siteId);
   user='demo-recorder';localStorage.setItem('eldwick-user:'+siteId,user);
+  return true;
 }
 function toCsv() {
   const head = ["site_id", "checklist_version", "date", "time", "record", "details", "result", "problem", "corrective_action", "recorded_by", "notes", "voided", "void_reason"];
