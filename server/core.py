@@ -118,6 +118,8 @@ def create_app(config=None):
         return response
     from .identity import identity
     from .operations import operations
+    from .central import central
+    app.register_blueprint(central)
     app.register_blueprint(identity,url_prefix='/api')
     app.register_blueprint(operations,url_prefix='/api')
     return app
