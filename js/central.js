@@ -13,7 +13,7 @@ function ukToday() { return new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Lo
 function dateMinus(day,n) { const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-n);return d.toISOString().slice(0,10); }
 function ukTime(iso) { if(!iso)return '—'; const d=new Date(iso);return Number.isNaN(d.getTime())?String(iso):new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',dateStyle:'medium',timeStyle:'short'}).format(d); }
 function due(q) { const now=new Date(), wk=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'long'}).format(now), day=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'numeric'}).format(now)); return q.active && (q.recurrence==='daily'||(q.recurrence==='weekly'&&wk==='Monday')||(q.recurrence==='monthly'&&day===1)); }
-function resetSession() { S.token=null; S.user=null; S.area=''; S.editor=null; S.formVersion=null; S.screen='areas'; S.generation++; }
+function resetSession() { S.token=null; S.user=null; S.area=''; S.editor=null; S.formVersion=null; S.from=''; S.to=''; S.query=''; S.userEdit=null; S.equipmentEdit=null; S.taskEdit=null; S.resetSecret=null; S.completeTaskId=null; S.dailyDay=null; S.dailyArea=null; S.notificationRules=null; S.screen='areas'; S.generation++; }
 async function api(path, method='GET', payload) {
   const opts={method,cache:'no-store',headers:{Accept:'application/json'}};
   if(S.token) opts.headers.Authorization='Bearer '+S.token;
@@ -27,10 +27,10 @@ async function api(path, method='GET', payload) {
 function chrome() {
   if(!S.user){$('#account').innerHTML='';$('#nav').hidden=true;$('#nav').innerHTML='';return;}
   $('#account').innerHTML=`<div><b>${e(S.user.display_name)}</b><small> · ${e(S.user.role.toUpperCase())}</small></div><label>Area<select id="area-select" aria-label="Operational area"><option value="">Select an area</option>${S.user.areas.map(a=>`<option value="${e(a)}" ${a===S.area?'selected':''}>${e(label(a))}</option>`).join('')}</select></label><button class="btn small" data-action="logout">Log out</button>`;
-  const links=[['areas','Areas'],['today','Today'],...(canWrite()?[['record','Record']]:[]),['records','Records'],['report','Report'],['checklists','Checklists']];
+  const links=[['areas','Areas'],['today','Today'],...(canWrite()?[['record','Record']]:[]),['records','Records'],['report','Report'],['checklists','Checklists'],...(isManager()?[['staff','Staff'],['equipment','Equipment'],['tasks','Tasks'],['schedule','Schedules'],['notifications','Notifications'],['daily-reports','Daily reports'],['audit','Audit'],...(S.user.role==='admin'?[['settings','Settings']]:[])]:[])];
   $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${S.screen===id?'on':''}">${name}</a>`).join('');
 }
-function loginView() { $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p></section>`; }
+function loginView() { $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p><details><summary>Set or reset your password</summary><p>Use the single-use token issued by an authorised administrator.</p><form id="reset-password-form"><label class="field"><span>Reset token</span><input name="token" type="password" autocomplete="off" required></label><label class="field"><span>New password (at least 12 characters)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button class="btn" type="submit">Set password</button></form></details></section>`; }
 function areasView(){return `<section class="intro"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Choose your area</h1><p>Only areas authorised to your account are listed.</p></section><div class="site-grid">${S.user.areas.map(a=>`<button class="site-card" data-action="select-area" data-area="${e(a)}"><strong>${e(label(a))}</strong><span>Open area →</span></button>`).join('')||'<p>No areas are assigned to this account.</p>'}</div>`;}
 function heading(title,detail='') {return `<div class="area-heading"><div><p class="eyebrow">${e(label(S.area))}</p><h1>${e(title)}</h1>${detail?`<p>${e(detail)}</p>`:''}</div></div>`;}
 async function recordsFor(area,from,to) {
@@ -45,10 +45,10 @@ async function recordsFor(area,from,to) {
 }
 async function todayView(area) {
   const today=ukToday();
-  const [opening,closing,records,tasks]=await Promise.all(['opening','closing'].map(k=>api(`/areas/${encodeURIComponent(area)}/checklists/${k}`)).concat([recordsFor(area,today,today),api(`/areas/${encodeURIComponent(area)}/tasks`)]));
+  const [opening,closing,records,tasks]=await Promise.all(['opening','closing'].map(k=>api(`/areas/${encodeURIComponent(area)}/checklists/${k}`)).concat([recordsFor(area,today,today),api(`/areas/${encodeURIComponent(area)}/tasks/today`)]));
   const checklist=(kind,versions)=>{const v=versions[0], qs=v?v.questions.filter(due):[], done=records.filter(r=>r.activity===kind).length;
     return `<div class="card"><h2>${kind==='opening'?'Opening':'Closing'} checks</h2><p>${v?`Version ${v.version} · ${qs.length} question(s) due today`:'Not yet configured'}</p><p class="muted">${done} submission(s) today. Review the records to assess completion.</p>${canWrite()&&qs.length?`<button class="btn primary" data-action="complete" data-kind="${kind}">Complete ${kind} checks</button>`:''}</div>`;};
-  return `${heading('Today',`UK date: ${today}`)}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div><section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">Task recurrence and completion tracking are not yet integrated.</p>${tasks.length?'<ul>'+tasks.map(t=>`<li>${e(t.title)} · ${e(t.recurrence)}</li>`).join('')+'</ul>':'<p>No tasks listed.</p>'}</section>`;
+  return `${heading('Today',`UK date: ${today}`)}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div><section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">UK deadlines and completion status. A closed area cannot accept task completions.</p>${tasks.length?tasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK ${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete task</button>`:''}</article>`).join(''):'<p>No tasks due today.</p>'}</section>`;
 }
 async function render(){
   const gen=++S.generation; chrome(); if(!S.user){loginView();return;}
@@ -60,6 +60,15 @@ async function render(){
     else if(S.screen==='checklists') html=await checklistView(area);
     else if(S.screen==='complete') html=await completionView(area,S.formVersion);
     else if(S.screen==='record') html=await recordView(area);
+    else if(S.screen==='staff'&&isManager()) html=await staffView();
+    else if(S.screen==='equipment'&&isManager()) html=await equipmentView(area);
+    else if(S.screen==='tasks'&&isManager()) html=await tasksView(area);
+    else if(S.screen==='schedule'&&isManager()) html=await scheduleView(area);
+    else if(S.screen==='notifications'&&isManager()) html=await notificationsView(area);
+    else if(S.screen==='daily-reports'&&isManager()) html=await dailyReportsView(area);
+    else if(S.screen==='audit'&&isManager()) html=await auditView(area);
+    else if(S.screen==='settings'&&S.user.role==='admin') html=await settingsView();
+    else if(S.screen==='task-complete'&&canWrite()) html=await taskCompletionView(area);
     else if(S.screen==='records'||S.screen==='report') html=await recordsView(area,S.screen==='report');
     else html=areasView();
     if(gen===S.generation && area===S.area && S.user) $('#view').innerHTML=html;
@@ -153,9 +162,67 @@ async function recordsView(area,report){
   const filter=`<form id="filter-form" class="card no-print"><div class="filters"><label>From<input type="date" name="from" value="${e(S.from)}" required></label><label>To<input type="date" name="to" value="${e(S.to)}" required></label><label>Search records<input type="search" name="query" value="${e(S.query)}" placeholder="Optional text"></label><button class="btn primary" type="submit">Apply filters</button>${report?'<button class="btn" type="button" data-action="print">Print / save PDF</button>':''}</div></form>`;
   return `${heading(report?'Inspection report':'Central records','Records are filtered by UK calendar dates.')}${filter}<section class="card report-only"><div class="report-heading"><img src="/central-assets/eldwick-logo.webp" alt=""><div><h1>Eldwick Creamery · Food Safety Hub</h1><p>Central development inspection report</p></div></div><p><b>Area:</b> ${e(label(area))} · <b>Period:</b> ${e(S.from)} to ${e(S.to)} (UK)${query?` · <b>Search:</b> ${e(S.query)}`:''}</p><p class="muted">${selected.length} matching record(s). Generated ${e(ukTime(new Date().toISOString()))} UK. Synthetic development data only.</p>${selected.length?selected.map(r=>recordHtml(r,versions,equipment)).join(''):'<p>No records match this selection.</p>'}</section>`;
 }
+// Job 3C: central-only administration. All permissions remain server-enforced.
+const weekdays=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+const opt=(value,text,selected)=>`<option value="${e(value)}" ${String(value)===String(selected??'')?'selected':''}>${e(text)}</option>`;
+const boolbox=(name,text,checked)=>`<label class="checkline"><input type="checkbox" name="${e(name)}" ${checked?'checked':''}>${e(text)}</label>`;
+const ffield=(name,title,value='',type='text',extra='')=>`<label class="field"><span>${e(title)}</span><input name="${e(name)}" type="${e(type)}" value="${e(value??'')}" ${extra}></label>`;
+const assignedOptions=(users,selected)=>opt('','Unassigned',selected)+users.map(u=>opt(u.id,`${u.display_name} · ${u.role}`,selected)).join('');
+const activeUsers=(users,area)=>users.filter(u=>u.active&&u.role!=='eho'&&(u.role==='admin'||u.areas.includes(area)));
+async function staffView(){
+  const users=await api('/users');const u=S.userEdit||{id:'',email:'',display_name:'',role:'staff',areas:[S.area],expires_at:''};
+  const roles=S.user.role==='admin'?['staff','manager','eho','admin']:['staff'];
+  const rows=users.map(x=>`<article class="record-entry"><strong>${e(x.display_name)}</strong> · ${e(x.role)} · ${x.active?'Active':'Inactive'}<br><small>${e(x.email)} · ${e(x.areas.map(label).join(', ')||'No areas')}</small><div class="toolbar"><button class="btn small" data-action="user-edit" data-id="${e(x.id)}">Edit</button>${x.id!==S.user.id?`<button class="btn small" data-action="user-toggle" data-id="${e(x.id)}" data-active="${x.active?'1':'0'}" data-role="${e(x.role)}">${x.active?'Deactivate':'Reactivate'}</button>`:''}${x.active?`<button class="btn small" data-action="user-reset" data-id="${e(x.id)}">Initiate reset</button>`:''}</div></article>`).join('');
+  return `${heading('Staff management','Development accounts only. Access and changes are checked by the server.')}${S.resetSecret?`<div class="card warn"><strong>Single-use reset token</strong><p>Send through a secure channel. Development prototype only; automated delivery is not implemented.</p><code class="wide-text">${e(S.resetSecret)}</code><button class="btn small" data-action="dismiss-reset">Dismiss</button></div>`:''}<section class="card"><h2>${u.id?'Edit employee':'Add employee'}</h2><p>New accounts cannot sign in until a reset token is issued and a password is set.</p><form id="user-form">${ffield('display_name','Display name',u.display_name,'text','required maxlength="100"')}${ffield('email','Email',u.email,'email','required maxlength="254"')}<label class="field"><span>Role</span><select name="role">${roles.map(r=>opt(r,r,u.role)).join('')}</select></label><fieldset><legend>Authorised areas</legend>${S.user.areas.map(a=>boolbox('area',label(a),u.areas.includes(a)).replace('name="area"','name="area" value="'+e(a)+'"')).join('')}</fieldset>${!u.id&&S.user.role==='admin'?ffield('expires_at','Inspector expiry in UTC (e.g. 2027-06-01T12:00:00Z)',u.expires_at,'text'):''}<div class="toolbar"><button class="btn primary" type="submit">${u.id?'Save employee':'Add employee'}</button>${u.id?'<button class="btn" type="button" data-action="user-cancel">Cancel edit</button>':''}</div></form></section><section class="card"><h2>Accounts</h2>${rows||'<p>No accounts available.</p>'}</section>`;
+}
+async function equipmentView(area){
+ const [items,all]=await Promise.all([api(`/areas/${encodeURIComponent(area)}/equipment`),api('/users')]);const users=activeUsers(all,area);const x=S.equipmentEdit||{name:'',category:'Fridge',details:'',min_c:null,max_c:null,monitoring_frequency:'',assigned_user_id:null,active:true};
+ const rows=items.map(i=>`<article class="record-entry"><strong>${e(i.name)}</strong> · ${e(i.category)} · ${i.active?'Active':'Inactive'}<p>Limits: ${i.min_c??'—'} to ${i.max_c??'—'} °C · ${e(i.monitoring_frequency||'Frequency not set')}</p><div class="toolbar"><button class="btn small" data-action="equipment-edit" data-id="${e(i.id)}">Edit</button><button class="btn small" data-action="equipment-toggle" data-id="${e(i.id)}" data-active="${i.active?'1':'0'}">${i.active?'Deactivate':'Activate'}</button><button class="btn small" data-action="equipment-history" data-name="${e(i.name)}">View history</button></div></article>`).join('');
+ return `${heading('Equipment','Changing or deactivating equipment does not erase readings.')}<section class="card"><h2>${x.id?'Edit equipment':'Add equipment'}</h2><form id="equipment-form">${ffield('name','Equipment name',x.name,'text','required maxlength="100"')}${ffield('category','Category (choose or add your own)',x.category,'text','required maxlength="80" list="categories"')}<datalist id="categories"><option>Fridge</option><option>Freezer</option><option>Display refrigeration</option><option>Hot holding</option><option>Cooking equipment</option><option>Temperature probe</option><option>Other</option></datalist>${ffield('details','Details',x.details,'text','maxlength="2000"')}<div class="grid2">${ffield('min_c','Minimum °C',x.min_c,'number','step="any"')}${ffield('max_c','Maximum °C',x.max_c,'number','step="any"')}</div>${ffield('monitoring_frequency','Monitoring frequency',x.monitoring_frequency,'text','maxlength="100"')}<label class="field"><span>Responsible person</span><select name="assigned_user_id">${assignedOptions(users,x.assigned_user_id)}</select></label><div class="toolbar"><button class="btn primary" type="submit">${x.id?'Save equipment':'Add equipment'}</button>${x.id?'<button class="btn" type="button" data-action="equipment-cancel">Cancel edit</button>':''}</div></form></section><section class="card"><h2>Area equipment</h2>${rows||'<p>No equipment configured.</p>'}</section>`;
+}
+const taskDefaults=()=>({title:'',category:'opening',recurrence:'daily',deadline:'10:00',instructions:'',priority:'normal',mandatory:true,sort_order:0,weekdays:[],anchor_date:'',interval_days:null,assigned_user_id:null,assigned_role:null,requires_temperature:false,requires_photo:false,requires_note:false,min_c:null,max_c:null,active:true});
+async function tasksView(area){
+ const [items,all]=await Promise.all([api(`/areas/${encodeURIComponent(area)}/tasks`),api('/users')]);const users=activeUsers(all,area),x=S.taskEdit||taskDefaults();
+ const categories=['opening','afternoon','closing','cleaning','temperature','delivery','maintenance','other'];const recurrences=['daily','weekdays','weekly','monthly','four_weekly','quarterly','annually','custom'];
+ const list=items.map(i=>`<article class="record-entry"><strong>${e(i.title)}</strong> · ${e(i.category)} · ${i.active?'Active':'Inactive'}<p>${e(i.recurrence)} · due ${e(i.deadline||'not set')} UK · order ${e(i.sort_order)}</p><div class="toolbar"><button class="btn small" data-action="task-edit" data-id="${e(i.id)}">Edit</button><button class="btn small" data-action="task-toggle" data-id="${e(i.id)}" data-active="${i.active?'1':'0'}">${i.active?'Deactivate':'Activate'}</button></div></article>`).join('');
+ return `${heading('Tasks','Deadlines are stored as UK local wall time; completion snapshots preserve task details.')}<section class="card"><h2>${x.id?'Edit task':'Create task'}</h2><form id="task-form">${ffield('title','Task title',x.title,'text','required maxlength="200"')}<label class="field"><span>Category</span><select name="category">${categories.map(v=>opt(v,v,x.category)).join('')}</select></label><label class="field"><span>Frequency</span><select name="recurrence">${recurrences.map(v=>opt(v,v.replaceAll('_',' '),x.recurrence)).join('')}</select></label><fieldset><legend>Weekdays for selected weekdays or weekly</legend>${weekdays.map((v,i)=>boolbox('weekday',v,x.weekdays.includes(i)).replace('name="weekday"',`name="weekday" value="${i}"`)).join('')}</fieldset>${ffield('anchor_date','Start date / recurrence anchor',x.anchor_date,'date')}${ffield('interval_days','Custom interval in days',x.interval_days,'number','min="1" max="3660"')}${ffield('deadline','Deadline (UK local time)',x.deadline,'time','required')}${ffield('instructions','Instructions',x.instructions,'text','maxlength="2000"')}<label class="field"><span>Priority</span><select name="priority">${['low','normal','high'].map(v=>opt(v,v,x.priority)).join('')}</select></label>${ffield('sort_order','Order (lower numbers first)',x.sort_order,'number','step="1"')}<label class="field"><span>Assigned person (or role below)</span><select name="assigned_user_id">${assignedOptions(users,x.assigned_user_id)}</select></label><label class="field"><span>Assigned role</span><select name="assigned_role">${[['','Anyone'],['staff','Staff'],['manager','Manager'],['admin','Owner']].map(([v,t])=>opt(v,t,x.assigned_role)).join('')}</select></label>${boolbox('mandatory','Mandatory',x.mandatory)}${boolbox('requires_temperature','Require temperature',x.requires_temperature)}${boolbox('requires_photo','Require photograph',x.requires_photo)}${boolbox('requires_note','Require explanatory note',x.requires_note)}<div class="grid2">${ffield('min_c','Minimum °C',x.min_c,'number','step="any"')}${ffield('max_c','Maximum °C',x.max_c,'number','step="any"')}</div><div class="toolbar"><button type="submit" class="btn primary">${x.id?'Save task':'Create task'}</button>${x.id?'<button type="button" class="btn" data-action="task-cancel">Cancel edit</button>':''}</div></form></section><section class="card"><h2>Area tasks</h2>${list||'<p>No tasks configured.</p>'}</section>`;
+}
+async function scheduleView(area){
+ const x=await api(`/areas/${encodeURIComponent(area)}/schedule`);
+ return `${heading('Schedules','Set regular closed days and exceptional closures for this area.')}<form id="schedule-form" class="card"><fieldset><legend>Regular closed days</legend>${weekdays.map((v,i)=>boolbox('closed',v,x.closed_weekdays.includes(i)).replace('name="closed"',`name="closed" value="${i}"`)).join('')}</fieldset><label class="field"><span>Holiday / closure dates, one YYYY-MM-DD per line</span><textarea name="holidays" rows="5">${e(x.holidays.join('\n'))}</textarea></label><button type="submit" class="btn primary">Save schedule</button></form>`;
+}
+async function taskCompletionView(area){
+ const tasks=await api(`/areas/${encodeURIComponent(area)}/tasks/today`),t=tasks.find(x=>x.id===S.completeTaskId);
+ if(!t||t.status==='COMPLETE'||t.status==='CLOSED')throw new Error('Task is not available to complete.');
+ return `${heading('Complete task',t.title)}<form class="card" id="task-complete-form"><p>${e(t.instructions||'No additional instructions.')} · deadline ${e(t.deadline||'not set')} UK</p><label class="field"><span>Result</span><select name="passed" required><option value="">Choose result</option><option value="yes">Satisfactory</option><option value="no">Problem</option></select></label>${t.requires_temperature?ffield('temperature_c','Temperature °C','','number','step="any" required'):''}${t.requires_note?'<label class="field"><span>Explanatory note</span><textarea name="note" required maxlength="2000"></textarea></label>':''}${t.requires_photo?'<label class="field"><span>Photograph</span><input name="photo" type="file" accept="image/png,image/jpeg,image/gif,image/webp" required></label>':''}<label class="field"><span>Corrective action (required for a problem)</span><textarea name="action" maxlength="2000"></textarea></label><button class="btn primary" type="submit">Save task completion</button></form>`;
+}
+
+async function notificationsView(area){
+ const [rules,outbox,users]=await Promise.all([api(`/areas/${encodeURIComponent(area)}/notification-rules`),api(`/areas/${encodeURIComponent(area)}/notification-outbox`),api('/users')]);
+ S.notificationRules=rules;const allowed=users.filter(u=>u.active&&['manager','admin'].includes(u.role)&&(u.role==='admin'||u.areas.includes(area)));
+ const events=outbox.map(x=>`<article class="record-entry"><strong>${e(x.kind)}</strong> · ${e(x.recipient_email)} · ${e(x.delivery_state)}<p>Trigger ${e(ukTime(x.trigger_at))}; captured ${e(ukTime(x.created_at))}</p><ul>${(x.payload.tasks||[]).map(t=>`<li>${e(t.title)} · ${e(t.responsible)} · ${e(t.deadline||'No deadline')} · ${e(t.status)} · <a href="${e(t.link)}">Open task</a></li>`).join('')}</ul></article>`).join('');
+ return `${heading('Notifications','Development outbox only. No real email or push delivery is configured.')}<section class="card"><form id="notification-form">${boolbox('enabled','Enable area alerts',rules.enabled)}${ffield('morning_time','Morning check time (UK)',rules.morning_time,'time','required')}${ffield('afternoon_time','Afternoon check time (UK)',rules.afternoon_time,'time','required')}<p>All active managers assigned to this area are recipients. ${S.user.role==='admin'?'Optional additional authorised recipients:':'Only the owner can change additional recipients.'}</p>${S.user.role==='admin'?allowed.map(u=>boolbox('recipient',`${u.display_name} · ${u.role}`,rules.extra_recipients.includes(u.id)).replace('name="recipient"',`name="recipient" value="${e(u.id)}"`)).join(''):''}<button class="btn primary" type="submit">Save notification rules</button></form>${S.user.role==='admin'?'<p><button class="btn" data-action="run-jobs">Run scheduler at current time</button></p>':''}</section><section class="card"><h2>Captured area alerts</h2>${events||'<p>No alerts captured.</p>'}</section>`;
+}
+async function dailyReportsView(area){
+ const path=S.user.role==='admin'?'/daily-reports':`/daily-reports?area=${encodeURIComponent(area)}`;const reports=await api(path);
+ if(!reports.length)return `${heading('Daily reports','Immutable snapshots, generated at the configured time.')}<section class="card"><p>No daily report has been generated.</p>${S.user.role==='admin'?'<button class="btn" data-action="run-jobs">Run scheduler at current time</button>':''}</section>`;
+ let report=reports.find(r=>r.report_day===S.dailyDay)||reports[0];S.dailyDay=report.report_day;
+ const selectedArea=S.user.role==='admin'?(S.dailyArea||'all'):area;
+ const areas=selectedArea==='all'?report.areas:report.areas.filter(x=>x.area===selectedArea);
+ const cards=areas.map(a=>`<section class="card"><h2>${e(label(a.area))}</h2><p>Opening: <strong>${e(a.categories.opening)}</strong> · Afternoon: <strong>${e(a.categories.afternoon)}</strong> · Closing: <strong>${e(a.categories.closing)}</strong></p><h3>Tasks</h3>${a.tasks.length?'<ul>'+a.tasks.map(t=>`<li>${e(t.title)} · ${e(t.status)} · ${e(t.deadline||'No deadline')}${t.late?' · late':''}</li>`).join('')+'</ul>':'<p>No scheduled tasks.</p>'}<h3>Temperature exceptions</h3>${a.temperature_exceptions.length?'<ul>'+a.temperature_exceptions.map(x=>`<li>${e(x.description.equipment_name_at_reading||'Equipment')} · ${e(x.description.temperature_c)} °C · limits ${e(x.description.limits_at_reading?.min_c??'—')} to ${e(x.description.limits_at_reading?.max_c??'—')} °C · ${e(x.corrective_action)}</li>`).join('')+'</ul>':'<p>No recorded exceptions.</p>'}<h3>Corrective actions</h3>${a.corrective_actions.length?'<ul>'+a.corrective_actions.map(x=>`<li>${e(x.activity)} · ${e(x.action)}</li>`).join('')+'</ul>':'<p>No recorded corrective actions.</p>'}<h3>Manager escalations</h3>${a.escalations.length?'<ul>'+a.escalations.map(x=>`<li>${e(x.kind)} · ${e(x.recipient)} · ${e(x.state)}</li>`).join('')+'</ul>':'<p>No captured escalations.</p>'}<p>Unresolved incidents: <strong>not tracked</strong>.</p></section>`).join('');
+ return `${heading('Daily report',`Snapshot generated ${ukTime(report.generated_at)} · ${report.source_period}`)}<form id="daily-filter-form" class="card no-print"><label class="field"><span>Report date</span><select name="day">${reports.map(r=>opt(r.report_day,r.report_day,report.report_day)).join('')}</select></label>${S.user.role==='admin'?`<label class="field"><span>Report area</span><select name="area">${opt('all','All areas',selectedArea)}${report.areas.map(a=>opt(a.area,label(a.area),selectedArea)).join('')}</select></label>`:''}<div class="toolbar"><button class="btn" type="submit">Apply filters</button><button class="btn" type="button" data-action="print">Print / save as PDF</button></div></form><div class="card report-heading"><img src="/central-assets/eldwick-logo.webp" alt=""><div><h2>Eldwick Creamery · Food Safety Hub</h2><p>Daily management report · ${e(report.report_day)}</p></div></div><p>Fictional development data only. Historical snapshots are fixed at generation.</p><section class="card"><h2>Overall task summary</h2>${['COMPLETE','INCOMPLETE','OVERDUE','CLOSED','TIME_UNAVAILABLE'].map(status=>`${e(status)}: ${areas.flatMap(a=>a.tasks).filter(t=>t.status===status).length}`).join(' · ')} · LATE: ${areas.flatMap(a=>a.tasks).filter(t=>t.late).length}</section>${cards}<section class="card"><h2>Limitations</h2><ul>${report.limitations.map(x=>`<li>${e(x)}</li>`).join('')}</ul></section>`;
+}
+async function auditView(area){
+ const events=await api(S.user.role==='admin'?'/audit':`/areas/${encodeURIComponent(area)}/audit`);
+ return `${heading('Audit history','Latest 500 events. This is not a tamper-proof external audit log.')}<section class="card">${events.map(x=>`<article class="record-entry"><strong>${e(x.event)}</strong> · ${e(ukTime(x.created_at))} UK<p>Area: ${e(label(x.area_id)||'System')} · Actor: ${e(x.actor_id||'—')} · Entity: ${e(x.entity_id||'—')}</p><small>${e(x.detail)}</small></article>`).join('')||'<p>No audit events.</p>'}</section>`;
+}
+async function settingsView(){
+ const x=await api('/daily-report-settings');return `${heading('Settings','Development scheduler must be run by a private supervisor; it is not installed or deployed.')}<form id="settings-form" class="card">${ffield('report_time','Daily report time (UK)',x.report_time,'time','required')}<button class="btn primary" type="submit">Save settings</button></form>`;
+}
+
 async function selectArea(area){
   if(!S.user?.areas.includes(area))throw new Error('Area not authorised.');
-  S.area=area;S.editor=null;S.formVersion=null;S.screen='today';await render();
+  S.area=area;S.editor=null;S.formVersion=null;S.userEdit=null;S.equipmentEdit=null;S.taskEdit=null;S.screen='today';await render();
 }
 async function action(button){
   const what=button.dataset.action;
@@ -179,6 +246,30 @@ async function action(button){
     const i=Number(button.dataset.index), j=i+(what==='move-up'?-1:1), q=S.editor.questions;
     if(j>=0&&j<q.length)[q[i],q[j]]=[q[j],q[i]];return render();
   }
+  if(what==='run-jobs'){const result=await api('/jobs/run','POST',{});await render();message(`Scheduler ran: ${result.captured} captured; ${result.report_created?'report created':'no new report'}. No email sent.`);return;}
+  if(what==='dismiss-reset'){S.resetSecret=null;return render();}
+  if(what==='user-cancel'){S.userEdit=null;return render();}
+  if(what==='equipment-cancel'){S.equipmentEdit=null;return render();}
+  if(what==='task-cancel'){S.taskEdit=null;return render();}
+  if(what==='user-edit'){const users=await api('/users');S.userEdit=users.find(x=>x.id===button.dataset.id);return render();}
+  if(what==='user-toggle'){
+    if(!confirm((button.dataset.active==='1'?'Deactivate':'Reactivate')+' this account?'))return;
+    if(button.dataset.active!=='1'&&button.dataset.role==='eho')throw new Error('Inspector reactivation requires a future expiry via the API.');
+    await api(`/users/${encodeURIComponent(button.dataset.id)}/${button.dataset.active==='1'?'deactivate':'reactivate'}`,'POST',{});await render();message('Account updated. Reactivation requires a new password reset.');return;
+  }
+  if(what==='user-reset'){const out=await api(`/users/${encodeURIComponent(button.dataset.id)}/reset-token`,'POST',{});S.resetSecret=out.token;await render();return;}
+  if(what==='equipment-edit'){const items=await api(`/areas/${encodeURIComponent(S.area)}/equipment`);S.equipmentEdit=items.find(x=>x.id===button.dataset.id);return render();}
+  if(what==='equipment-toggle'){
+    if(!confirm((button.dataset.active==='1'?'Deactivate':'Activate')+' this equipment?'))return;
+    await api(`/areas/${encodeURIComponent(S.area)}/equipment/${encodeURIComponent(button.dataset.id)}/edit`,'POST',{active:button.dataset.active!=='1'});await render();message('Equipment updated.');return;
+  }
+  if(what==='equipment-history'){S.query=button.dataset.name;S.screen='records';return render();}
+  if(what==='task-edit'){const items=await api(`/areas/${encodeURIComponent(S.area)}/tasks`);S.taskEdit=items.find(x=>x.id===button.dataset.id);return render();}
+  if(what==='task-toggle'){
+    if(!confirm((button.dataset.active==='1'?'Deactivate':'Activate')+' this task?'))return;
+    await api(`/areas/${encodeURIComponent(S.area)}/tasks/${encodeURIComponent(button.dataset.id)}/edit`,'POST',{active:button.dataset.active!=='1'});await render();message('Task updated.');return;
+  }
+  if(what==='task-complete'){S.completeTaskId=button.dataset.id;S.screen='task-complete';return render();}
   if(what==='print'){window.print();return;}
 }
 document.addEventListener('input',event=>{if(event.target.closest('#editor-form'))updateEditor(event.target);});
@@ -197,9 +288,20 @@ document.addEventListener('click',async event=>{
 document.addEventListener('submit',async event=>{
   const form=event.target;event.preventDefault(); const button=form.querySelector('[type="submit"]');if(button)button.disabled=true;
   try {
-    if(form.id==='login-form'){
+    if(form.id==='reset-password-form'){
+      await api('/reset-password','POST',{token:form.elements.token.value,password:form.elements.password.value});form.reset();message('Password set. Sign in with your email.');
+    }else if(form.id==='login-form'){
       const logged=await api('/login','POST',{email:form.elements.email.value,password:form.elements.password.value});
-      form.elements.password.value='';S.token=logged.token;S.user=logged.user;S.area='';S.screen='areas';await render();message('Signed in to the central development server.');
+      form.elements.password.value='';S.token=logged.token;S.user=logged.user;S.area='';S.screen='areas';
+      const query=new URLSearchParams(location.search), linkedArea=query.get('area'), linkedTask=query.get('task'), linkedChecklist=query.get('checklist');
+      if(linkedArea&&S.user.areas.includes(linkedArea)){
+        S.area=linkedArea;S.screen='today';
+        if(linkedTask&&canWrite()){S.completeTaskId=linkedTask;S.screen='task-complete';}
+        else if(linkedChecklist==='opening'&&canWrite()){const versions=await api(`/areas/${encodeURIComponent(linkedArea)}/checklists/opening`);if(versions.length){S.formVersion={...versions[0],area:linkedArea,kind:'opening'};S.screen='complete';}}
+        else if(query.get('view')==='daily-reports'&&isManager())S.screen='daily-reports';
+        history.replaceState(null,'',location.pathname);
+      }
+      await render();message('Signed in to the central development server.');
     }else if(form.id==='complete-form')await submitChecklist(form);
     else if(form.id==='temperature-form'||form.id==='activity-form'){
       const temperature=form.id==='temperature-form';
@@ -211,6 +313,34 @@ document.addEventListener('submit',async event=>{
       if(ed.questions.some(q=>q.min!==null&&q.max!==null&&q.min>q.max))throw new Error('Minimum cannot exceed maximum.');
       const out=await api(`/areas/${encodeURIComponent(ed.area)}/checklists/${ed.kind}`,'POST',{base_version:ed.base,questions:ed.questions,change:ed.change});
       S.editor=null;await render();message(`Published checklist version ${out.version}.`);
+    }else if(form.id==='notification-form'){
+      const extra=S.user.role==='admin'?[...form.querySelectorAll('[name=recipient]:checked')].map(x=>x.value):S.notificationRules.extra_recipients;
+      await api(`/areas/${encodeURIComponent(S.area)}/notification-rules`,'POST',{enabled:form.elements.enabled.checked,morning_time:form.elements.morning_time.value,afternoon_time:form.elements.afternoon_time.value,extra_recipients:extra});await render();message('Notification rules saved.');
+    }else if(form.id==='settings-form'){
+      await api('/daily-report-settings','POST',{report_time:form.elements.report_time.value});await render();message('Settings saved.');
+    }else if(form.id==='daily-filter-form'){
+      S.dailyDay=form.elements.day.value;S.dailyArea=form.elements.area?.value||S.area;await render();
+    }else if(form.id==='user-form'){
+      const payload={display_name:form.elements.display_name.value,email:form.elements.email.value,role:form.elements.role.value,areas:[...form.querySelectorAll('[name=area]:checked')].map(x=>x.value)};
+      if(!S.userEdit&&payload.role==='eho')payload.expires_at=form.elements.expires_at.value;
+      const endpoint=S.userEdit?`/users/${encodeURIComponent(S.userEdit.id)}/edit`:'/users';const out=await api(endpoint,'POST',payload);
+      S.userEdit=null;if(out?.id){const token=await api(`/users/${encodeURIComponent(out.id)}/reset-token`,'POST',{});S.resetSecret=token.token;}await render();message('Employee saved.');
+    }else if(form.id==='equipment-form'){
+      const num=n=>form.elements[n].value===''?null:Number(form.elements[n].value);
+      const payload={name:form.elements.name.value,category:form.elements.category.value,details:form.elements.details.value,min_c:num('min_c'),max_c:num('max_c'),monitoring_frequency:form.elements.monitoring_frequency.value,assigned_user_id:form.elements.assigned_user_id.value||null};
+      const base=`/areas/${encodeURIComponent(S.area)}/equipment`,url=S.equipmentEdit?`${base}/${encodeURIComponent(S.equipmentEdit.id)}/edit`:base;
+      await api(url,'POST',payload);S.equipmentEdit=null;await render();message('Equipment saved.');
+    }else if(form.id==='task-form'){
+      const num=n=>form.elements[n].value===''?null:Number(form.elements[n].value);
+      const payload={title:form.elements.title.value,category:form.elements.category.value,recurrence:form.elements.recurrence.value,deadline:form.elements.deadline.value,instructions:form.elements.instructions.value,priority:form.elements.priority.value,sort_order:Number(form.elements.sort_order.value),weekdays:[...form.querySelectorAll('[name=weekday]:checked')].map(x=>Number(x.value)),anchor_date:form.elements.anchor_date.value||null,interval_days:num('interval_days'),assigned_user_id:form.elements.assigned_user_id.value||null,assigned_role:form.elements.assigned_role.value||null,mandatory:form.elements.mandatory.checked,requires_temperature:form.elements.requires_temperature.checked,requires_photo:form.elements.requires_photo.checked,requires_note:form.elements.requires_note.checked,min_c:num('min_c'),max_c:num('max_c')};
+      const base=`/areas/${encodeURIComponent(S.area)}/tasks`,url=S.taskEdit?`${base}/${encodeURIComponent(S.taskEdit.id)}/edit`:base;
+      await api(url,'POST',payload);S.taskEdit=null;await render();message('Task and deadline saved.');
+    }else if(form.id==='schedule-form'){
+      await api(`/areas/${encodeURIComponent(S.area)}/schedule`,'POST',{closed_weekdays:[...form.querySelectorAll('[name=closed]:checked')].map(x=>Number(x.value)),holidays:form.elements.holidays.value.split(/\s+/).filter(Boolean)});await render();message('Schedule saved.');
+    }else if(form.id==='task-complete-form'){
+      const payload={passed:form.elements.passed.value==='yes',corrective_action:form.elements.action.value};
+      if(form.elements.note)payload.note=form.elements.note.value;if(form.elements.temperature_c)payload.temperature_c=form.elements.temperature_c.valueAsNumber;if(form.elements.photo)payload.photo=await fileData(form.elements.photo.files[0]);
+      await api(`/areas/${encodeURIComponent(S.area)}/tasks/${encodeURIComponent(S.completeTaskId)}/complete`,'POST',payload);S.completeTaskId=null;S.screen='today';await render();message('Task completion saved centrally.');
     }else if(form.id==='filter-form'){
       if(form.elements.from.value>form.elements.to.value)throw new Error('From date must not be after To date.');
       S.from=form.elements.from.value;S.to=form.elements.to.value;S.query=form.elements.query.value;await render();
