@@ -119,7 +119,7 @@ def test_scheduler_captured_notifications_idempotent_and_immutable_report(ctx):
     assert len(report['areas'])==4
     deli=next(x for x in report['areas'] if x['area']=='deli'); foh=next(x for x in report['areas'] if x['area']=='bistro-foh')
     assert deli['categories']['opening']=='CLOSED' and foh['categories']['opening']=='OVERDUE'
-    assert len(foh['escalations'])==2 and foh['unresolved_incidents'] is None
+    assert len(foh['escalations'])==2 and foh['unresolved_incidents']==[]
     old=json.dumps(report,sort_keys=True)
     con.execute("UPDATE scheduled_tasks SET title='Changed later' WHERE area_id='bistro-foh'")
     assert json.dumps(json.loads(con.execute('SELECT payload FROM daily_report_snapshots').fetchone()[0]),sort_keys=True)==old
@@ -182,7 +182,7 @@ def test_daily_email_is_generated_from_snapshot_without_sending(ctx):
     row=con.execute("SELECT * FROM notification_outbox WHERE kind='daily_report'").fetchone()
     msg=render_message(con,row,{'sender':'sender@example.test','base_url':'https://example.test/'})
     text=msg.get_content();assert all(a in text for a in ['bistro-foh','bistro-boh','deli','creamery'])
-    assert 'Unresolved incidents: not tracked' in text and 'https://example.test/central?' in text
+    assert 'Incidents not closed: 0' in text and 'https://example.test/central?' in text
     assert msg['To']=='admin@example.test'
     con.close()
 

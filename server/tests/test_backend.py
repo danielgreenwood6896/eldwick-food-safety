@@ -28,8 +28,9 @@ def ctx(tmp_path):
         tokens[role]=r.json['token']
     return {'app':app,'client':c,'path':path,'admin':admin,'users':users,'tokens':tokens,'passwords':passwords,'admin_password':password_value}
 
-def create_checklist(c,token,area='bistro-foh',text='First'):
-    r=c.post(f'/api/areas/{area}/checklists/opening',headers=headers(token),json={'base_version':0,'change':'Initial test','questions':[question(text)]}); assert r.status_code==201; return r.json
+def create_checklist(c,token,approver,area='bistro-foh',text='First'):
+    r=c.post(f'/api/areas/{area}/checklists/opening',headers=headers(token),json={'base_version':0,'change':'Initial test','questions':[question(text)]}); assert r.status_code==202
+    approved=c.post(f"/api/areas/{area}/checklist-proposals/{r.json['id']}/decision",headers=headers(approver),json={'decision':'approved','note':'Independent synthetic approval'});assert approved.status_code==201;return approved.json
 
 def test_auth_restrictions_and_cross_site(ctx):
     c=ctx['client']; a=ctx['admin']; t=ctx['tokens']
@@ -69,7 +70,7 @@ def test_reset_deactivation_and_session_revocation(ctx):
 
 def test_checklist_version_records_corrections_and_immutability(ctx):
     c=ctx['client']; t=ctx['tokens']; a=ctx['admin']; area='bistro-foh'; p=f'/api/areas/{area}'
-    v1=create_checklist(c,t['manager'])
+    v1=create_checklist(c,t['manager'],a)
     assert c.post(p+'/checklists/opening',headers=headers(t['staff']),json={}).status_code==403
     payload={'activity':'opening','checklist_version_id':v1['id'],'data':{'answers':{'q1':{'answer':'Yes','temperature_c':8,'note':'Fictional'}}}}
     assert c.post(p+'/records',headers=headers(t['staff']),json=payload).status_code==400
@@ -79,7 +80,8 @@ def test_checklist_version_records_corrections_and_immutability(ctx):
     assert c.post(p+f'/records/{record}/corrections',headers=headers(t['staff']),json={'reason':'x','correction':'x'}).status_code==403
     assert c.post(p+f'/records/{record}/corrections',headers=headers(t['eho']),json={'reason':'x','correction':'x'}).status_code==403
     assert c.post(p+f'/records/{record}/corrections',headers=headers(t['manager']),json={'reason':'Synthetic reason','correction':'Synthetic correction'}).status_code==201
-    r=c.post(p+'/checklists/opening',headers=headers(t['manager']),json={'base_version':1,'change':'Edit','questions':[question('Second')]}); assert r.status_code==201 and r.json['version']==2
+    r=c.post(p+'/checklists/opening',headers=headers(t['manager']),json={'base_version':1,'change':'Edit','questions':[question('Second')]}); assert r.status_code==202
+    r=c.post(p+'/checklist-proposals/'+r.json['id']+'/decision',headers=headers(a),json={'decision':'approved','note':'Independent approval'});assert r.status_code==201 and r.json['version']==2
     assert c.post(p+'/checklists/opening',headers=headers(t['manager']),json={'base_version':1,'change':'Stale','questions':[question()]}).status_code==409
     assert c.post(p+'/records',headers=headers(t['staff']),json=payload).status_code==409
     versions=c.get(p+'/checklists/opening',headers=headers(t['eho'])).json; assert versions[1]['questions'][0]['text']=='First'
@@ -177,7 +179,8 @@ def test_required_photo_is_validated(ctx):
     from io import BytesIO
     from PIL import Image
     c=ctx['client']; t=ctx['tokens']; p='/api/areas/bistro-foh'; q=question();q['photo']=True
-    version=c.post(p+'/checklists/opening',headers=headers(t['manager']),json={'base_version':0,'change':'Synthetic photo','questions':[q]}).json
+    proposal=c.post(p+'/checklists/opening',headers=headers(t['manager']),json={'base_version':0,'change':'Synthetic photo','questions':[q]});assert proposal.status_code==202
+    version=c.post(p+'/checklist-proposals/'+proposal.json['id']+'/decision',headers=headers(ctx['admin']),json={'decision':'approved','note':'Photo approved'}).json
     answer={'answer':'Yes','temperature_c':3,'note':'Synthetic','photo':'data:image/png;base64,iVBORw0KGgo='}
     data={'activity':'opening','checklist_version_id':version['id'],'data':{'answers':{'q1':answer}}}
     assert c.post(p+'/records',headers=headers(t['staff']),json=data).status_code==400
