@@ -54,7 +54,7 @@ export const RECORD_TYPES = [
       { k: "supplier", label: "Supplier", type: "supplier", required: true },
       { k: "items", label: "Items", type: "text", required: true, placeholder: "e.g. chicken breast 5 kg, cream 2 L" },
       { k: "kind", label: "Type", type: "select", options: ["Chilled", "Frozen", "Ambient"], required: true },
-      num("temp", "Temperature (°C)", { required: false, showIf: r => r.kind !== "Ambient" }),
+      num("temp", "Temperature (°C)", { required: true, showIf: r => r.kind !== "Ambient" }),
       { k: "packaging", label: "Packaging intact and clean", type: "yesno", required: true },
       { k: "dates", label: "Use-by / best-before dates OK", type: "yesno", required: true },
       { k: "accepted", label: "Delivery accepted", type: "yesno", required: true },
