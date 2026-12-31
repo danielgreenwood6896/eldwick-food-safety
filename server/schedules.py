@@ -143,12 +143,14 @@ def area_schedule(area):
 def today_tasks(area):
     if not allowed(area): return fail('Forbidden',403)
     conn=db(); now=datetime.now(timezone.utc); today=now.astimezone(UK).date(); closed=is_closed(conn,area,today); out=[]
-    for row in conn.execute('SELECT * FROM scheduled_tasks WHERE area_id=? AND active=1 ORDER BY sort_order,title',(area,)):
-        if g.user['role']=='staff' and ((row['assigned_user_id'] and row['assigned_user_id']!=g.user['id']) or (row['assigned_role'] and row['assigned_role']!='staff')): continue
-        if not task_due(row,today): continue
-        t=serial_task(row); completion=conn.execute('SELECT record_id FROM task_completions WHERE task_id=? AND scheduled_for=?',(row['id'],today.isoformat())).fetchone()
-        deadline=deadline_instant(today,row['deadline'])
-        t['status']='CLOSED' if closed else 'COMPLETE' if completion else 'TIME_UNAVAILABLE' if row['deadline'] and deadline is None else 'OVERDUE' if deadline and now>=deadline else 'INCOMPLETE'
+    for row in conn.execute('SELECT * FROM scheduled_tasks WHERE area_id=? ORDER BY sort_order,title',(area,)):
+        completion=conn.execute('SELECT r.data FROM task_completions c JOIN records r ON r.id=c.record_id WHERE c.task_id=? AND c.scheduled_for=?',(row['id'],today.isoformat())).fetchone()
+        if not completion and not task_due(row,today): continue
+        # Completed tasks display the immutable definition used at submission, not today's edited configuration.
+        t=json.loads(completion['data'])['task_snapshot'] if completion else serial_task(row)
+        if g.user['role']=='staff' and ((t['assigned_user_id'] and t['assigned_user_id']!=g.user['id']) or (t['assigned_role'] and t['assigned_role']!='staff')): continue
+        deadline=deadline_instant(today,t['deadline'])
+        t['status']='CLOSED' if closed else 'COMPLETE' if completion else 'TIME_UNAVAILABLE' if t['deadline'] and deadline is None else 'OVERDUE' if deadline and now>=deadline else 'INCOMPLETE'
         t['scheduled_for']=today.isoformat();t['due_at_utc']=deadline.isoformat().replace('+00:00','Z') if deadline else None
         out.append(t)
     return jsonify(out)
