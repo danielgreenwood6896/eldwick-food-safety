@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, g, jsonify, request
 from .core import AREAS, audit, auth, can_area, db, dump, fail, uid
 from .operations import allowed, body, due, get_latest, bounds
+from .incidents import incident_view
 from .schedules import UK, deadline_instant, is_closed, serial_task, task_due
 
 management_reports=Blueprint('management_reports',__name__)
@@ -76,14 +77,18 @@ def snapshot_area(conn,area,day,asof):
     exceptions=[{'id':r['id'],'submitted_at':r['submitted_at'],'description':json.loads(r['data']),'corrective_action':r['corrective_action']} for r in records if r['activity']=='temperature' and r['passed']==0]
     corrections=[{'record_id':r['id'],'activity':r['activity'],'submitted_at':r['submitted_at'],'action':r['corrective_action']} for r in records if r['corrective_action']]
     escalations=[{'kind':r['kind'],'recipient':r['recipient_email'],'trigger_at':r['trigger_at'],'state':r['delivery_state']} for r in conn.execute('SELECT * FROM notification_outbox WHERE area_id=? AND created_at>=? AND created_at<? AND created_at<=? ORDER BY created_at',(area,start,end,cutoff))]
-    return {'area':area,'closed':closed,'categories':categories,'tasks':tasks,'temperature_exceptions':exceptions,'corrective_actions':corrections,'unresolved_incidents':None,'escalations':escalations}
+    incidents=[]
+    for item in conn.execute('SELECT * FROM incidents WHERE area_id=? AND reported_at<=? ORDER BY reported_at,id',(area,cutoff)).fetchall():
+        state=incident_view(conn,item,cutoff)
+        if state and state['status']!='CLOSED': incidents.append(state)
+    return {'area':area,'closed':closed,'categories':categories,'tasks':tasks,'temperature_exceptions':exceptions,'corrective_actions':corrections,'unresolved_incidents':incidents,'escalations':escalations}
 
 def make_report(conn,day,asof):
     areas=[snapshot_area(conn,a,day,asof) for a,_ in AREAS]
     statuses=[t['status'] for a in areas for t in a['tasks']]
     summary={k:statuses.count(k) for k in ('COMPLETE','INCOMPLETE','OVERDUE','CLOSED','TIME_UNAVAILABLE')}
     summary['LATE']=sum(1 for a in areas for t in a['tasks'] if t['late'])
-    return {'report_day':day.isoformat(),'generated_at':stamp(asof),'source_period':'UK local calendar day through generation time','areas':areas,'summary':summary, 'limitations':['Unresolved incident state is not tracked.','Task definitions are snapshotted at generation; configuration changes before generation cannot be reconstructed.']}
+    return {'report_day':day.isoformat(),'generated_at':stamp(asof),'source_period':'UK local calendar day through generation time','areas':areas,'summary':summary, 'limitations':['Task definitions are snapshotted at generation; configuration changes before generation cannot be reconstructed.']}
 
 def tick(conn,asof):
     if asof.tzinfo is None: raise ValueError('A timezone-aware instant is required')

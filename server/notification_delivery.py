@@ -36,7 +36,11 @@ def render_message(conn,row,config):
             for item in area['temperature_exceptions']:lines.append('  Temperature exception: '+json.dumps(item['description'],ensure_ascii=False))
             for item in area['corrective_actions']:lines.append('  Corrective action: '+item['action'])
             for item in area['escalations']:lines.append('  Escalation: '+item['kind']+' / '+item['state'])
-            lines.append('  Unresolved incidents: not tracked')
+            incidents=area.get('unresolved_incidents')
+            if incidents is None: lines.append('  Unresolved incidents: not tracked at generation')
+            else:
+                lines.append('  Incidents not closed: '+str(len(incidents)))
+                for incident in incidents: lines.append('    '+incident['category']+' — '+incident['status']+' — '+incident['description'])
     else:
         m['Subject']='Eldwick Food Safety Hub — '+row['kind']+' outstanding checks'
         lines=['Area: '+str(row['area_id']),'Scheduled: '+p['scheduled_for'],'']

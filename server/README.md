@@ -48,3 +48,57 @@ SQLite WAL requires a suitable local filesystem and a single host. Verify backup
 2. Review and explicitly choose the destination area. Use a stable source namespace per original export/device combined with the original record ID; never generate a new source ID on retry.
 3. Preview synthetic imports and reconcile counts first. The import endpoint stores the untouched supplied JSON as unverified historical data, the original timestamp separately from the server import time, and rejects repeated source IDs. An import operator is not asserted to be the original author.
 4. Verify records and backups before considering real data. Imports of attachments, conflicting IDs, identity reconciliation, complete schema validation and an audited approval UI remain to be designed and tested.
+
+## Job 3D additions — still a development system
+
+The incident register uses append-only `incidents` and `incident_events` rows.
+Staff can report incidents in authorised areas. An authorised manager can add
+follow-up states; closing requires an immediately preceding resolved state.
+EHO users can only read. Daily report snapshots created after this change
+include incidents not yet closed as of generation; existing snapshots are not
+rewritten. Incidents cannot currently be edited, reassigned, reopened after
+closure, or linked to multiple food/equipment items through the UI. Responsible
+manager can be supplied by the API but is not yet selectable in the UI.
+
+Checklist changes involving a question with a temperature, limits, or the
+explicit `safety_critical` marker now produce an immutable proposal. Another
+active authorised manager or owner must approve it; the original proposer
+cannot decide it. Rejected changes never publish, and stale proposals must be
+recreated. This approval does **not** cover safety limits in equipment or task
+configurations, nor controls the manager fails to mark. Therefore this is not
+a complete safety approval process and the system must not be used for real
+safety management.
+
+### Private background worker
+
+`python -m server.job3d_runner --once` evaluates one tick; omit `--once` for a
+process that polls every 60 seconds (use `--interval` to change, minimum 10).
+It records success/failure in `scheduler_runs` and only captures outbox items;
+it does not send messages. A future private host needs a process supervisor,
+a private persistent SQLite file, one configured time source and monitoring
+for failed/stalled jobs. Idempotent keys prevent repeat notifications for the
+same date/recipient/category; a fully missed day is not caught up. Test-only
+simulated times are exercised through the Python function, not a public API.
+No worker was installed or deployed.
+
+### Development backup and restore
+
+Both operations require an existing private parent directory **outside** the
+repository, an existing source, and a previously nonexistent target. The SQLite
+online backup API is used, with source and destination integrity and foreign-key
+checks; the target is created with owner-only permissions. A UTC completion time
+is printed. Files contain account and safety information: protect, encrypt and
+retain them appropriately on approved storage. They are not encrypted by this
+utility. Test with fictional data before any later production use.
+
+```
+python -m server.backup backup /private/db/live.sqlite3 /private/backups/backup-YYYYMMDD.sqlite3
+python -m server.backup restore /private/backups/backup-YYYYMMDD.sqlite3 /private/restore/restored.sqlite3
+```
+
+This is a copy-to-new-path restore, never an in-place overwrite. For a later
+real restore, isolate/stop all application and scheduler processes, restore to
+an empty private path, verify integrity and intended contents, then arrange an
+operator-controlled replacement only after validating the host's recovery
+procedure. Neither a host-level cutover nor a disaster-recovery drill was
+performed. Automated testing restored a synthetic record into a new database.

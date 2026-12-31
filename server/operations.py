@@ -10,7 +10,7 @@ from PIL import Image, UnidentifiedImageError
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from flask import Blueprint, g, jsonify, request
-from .core import audit, auth, can_area, db, dump, fail, uid
+from .core import audit, auth, can_area, db, dump, fail, now, uid
 
 operations=Blueprint('operations',__name__)
 UK=ZoneInfo('Europe/London')
@@ -42,6 +42,7 @@ def valid_questions(items):
         seen.add(q['id'])
         if q.get('recurrence') not in ('daily','weekly','monthly'): return False
         if not all(isinstance(q.get(k),bool) for k in ('active','mandatory','temperature','note','photo')): return False
+        if 'safety_critical' in q and not isinstance(q['safety_critical'],bool): return False
         if not isinstance(q.get('instructions',''),str) or len(q.get('instructions',''))>2000: return False
         low,high=q.get('min'),q.get('max')
         if low is not None and not number(low): return False
@@ -125,6 +126,13 @@ def get_versions(area,kind):
     if kind not in ('opening','closing'): return fail('Not found',404)
     return jsonify([serialize_version(r) for r in db().execute('SELECT * FROM checklist_versions WHERE area_id=? AND kind=? ORDER BY version DESC',(area,kind))])
 
+def critical_change(previous, questions):
+    """Server-enforced approval for changed temperature/limit or explicitly critical questions."""
+    old={q['id']:q for q in (json.loads(previous['questions']) if previous else [])}
+    new={q['id']:q for q in questions}
+    def critical(q): return bool(q and (q.get('safety_critical') or q.get('temperature') or q.get('min') is not None or q.get('max') is not None))
+    return any(old.get(k)!=new.get(k) and (critical(old.get(k)) or critical(new.get(k))) for k in old.keys() | new.keys())
+
 @operations.post('/areas/<area>/checklists/<kind>')
 @auth
 def add_version(area,kind):
@@ -135,10 +143,45 @@ def add_version(area,kind):
     try:
         last=get_latest(conn,area,kind); previous=last['version'] if last else 0
         if previous!=base: conn.rollback(); return fail('Checklist changed; refresh before saving',409)
-        ident=uid(); conn.execute('INSERT INTO checklist_versions(id,area_id,kind,version,questions,change_note,created_by) VALUES(?,?,?,?,?,?,?)',(ident,area,kind,previous+1,dump(questions),change.strip(),g.user['id']))
+        ident=uid()
+        if critical_change(last,questions):
+            conn.execute('INSERT INTO checklist_proposals(id,area_id,kind,base_version,questions,change_note,proposed_by,proposed_at) VALUES(?,?,?,?,?,?,?,?)',(ident,area,kind,previous,dump(questions),change.strip(),g.user['id'],now()))
+            audit(conn,g.user['id'],'checklist_proposed',ident,area,{'kind':kind,'base_version':previous,'change':change.strip()});conn.commit()
+            return jsonify({'id':ident,'status':'pending_approval'}),202
+        conn.execute('INSERT INTO checklist_versions(id,area_id,kind,version,questions,change_note,created_by) VALUES(?,?,?,?,?,?,?)',(ident,area,kind,previous+1,dump(questions),change.strip(),g.user['id']))
         audit(conn,g.user['id'],'checklist_published',ident,area,{'kind':kind,'version':previous+1,'change':change.strip()}); conn.commit()
     except Exception: conn.rollback(); raise
     return jsonify({'id':ident,'version':previous+1}),201
+
+@operations.get('/areas/<area>/checklist-proposals')
+@auth
+def list_proposals(area):
+    if not allowed(area,manage=True): return fail('Forbidden',403)
+    rows=db().execute('SELECT p.*,d.decision,d.note AS decision_note,d.decided_by,d.decided_at,d.version_id FROM checklist_proposals p LEFT JOIN checklist_decisions d ON d.proposal_id=p.id WHERE p.area_id=? ORDER BY p.proposed_at DESC,p.id',(area,)).fetchall()
+    return jsonify([{**dict(r),'questions':json.loads(r['questions']),'status':r['decision'] or 'pending'} for r in rows])
+
+@operations.post('/areas/<area>/checklist-proposals/<ident>/decision')
+@auth
+def decide_proposal(area,ident):
+    if not allowed(area,manage=True): return fail('Forbidden',403)
+    d=body(); decision=d.get('decision');note=d.get('note')
+    if set(d)!={'decision','note'} or decision not in ('approved','rejected') or not string(note,2000): return fail('Decision and reason required')
+    conn=db();conn.execute('BEGIN IMMEDIATE')
+    try:
+        p=conn.execute('SELECT * FROM checklist_proposals WHERE id=? AND area_id=?',(ident,area)).fetchone()
+        if not p:conn.rollback();return fail('Not found',404)
+        if p['proposed_by']==g.user['id']:conn.rollback();return fail('Independent approval required',403)
+        if conn.execute('SELECT 1 FROM checklist_decisions WHERE proposal_id=?',(ident,)).fetchone():conn.rollback();return fail('Proposal already decided',409)
+        version_id=None;version=None
+        if decision=='approved':
+            last=get_latest(conn,area,p['kind']); previous=last['version'] if last else 0
+            if previous!=p['base_version']:conn.rollback();return fail('Checklist changed since proposal; create a fresh proposal',409)
+            version=previous+1; version_id=uid()
+            conn.execute('INSERT INTO checklist_versions(id,area_id,kind,version,questions,change_note,created_by) VALUES(?,?,?,?,?,?,?)',(version_id,area,p['kind'],version,p['questions'],p['change_note'],p['proposed_by']))
+        conn.execute('INSERT INTO checklist_decisions(id,proposal_id,decided_by,decided_at,decision,note,version_id) VALUES(?,?,?,?,?,?,?)',(uid(),ident,g.user['id'],now(),decision,note.strip(),version_id))
+        audit(conn,g.user['id'],'checklist_'+decision,ident,area,{'version_id':version_id,'note':note.strip()});conn.commit()
+    except Exception:conn.rollback();raise
+    return jsonify({'decision':decision,'version':version,'id':version_id}),201
 
 def checklist_result(version,answers):
     if not isinstance(answers,dict): return None
