@@ -192,3 +192,30 @@ def test_training_obeys_date_filters(ctx):
     current=c.get(p+'/records',headers=headers(t['eho']),query_string={'from':today,'to':today}).json['records']
     past=c.get(p+'/records',headers=headers(t['eho']),query_string={'from':'2001-01-01','to':'2001-01-01'}).json['records']
     assert len(current)==1 and current[0]['activity']=='training' and past==[]
+
+def test_user_listing_reactivation_and_inspector_expiry(ctx):
+    c=ctx['client']; a=ctx['admin']; t=ctx['tokens']; u=ctx['users']
+    assert c.get('/api/users',headers=headers(t['staff'])).status_code==403
+    assert c.get('/api/users',headers=headers(t['eho'])).status_code==403
+    mixed={'email':'mixed@example.test','display_name':'Synthetic mixed','role':'staff','areas':['bistro-foh','creamery'],'password':password()}
+    outside=c.post('/api/users',headers=headers(a),json=mixed).json['id']
+    admin_list=c.get('/api/users',headers=headers(a)).json
+    manager_list=c.get('/api/users',headers=headers(t['manager'])).json
+    assert {x['id'] for x in admin_list}>={u['staff'],u['eho'],outside}
+    assert {x['id'] for x in manager_list}=={u['staff']}
+    assert all('password_hash' not in x for x in admin_list)
+    assert c.post(f'/api/users/{outside}/deactivate',headers=headers(t['manager'])).status_code==403
+    assert c.post(f"/api/users/{u['staff']}/deactivate",headers=headers(t['manager'])).status_code==204
+    assert c.post(f"/api/users/{u['staff']}/reactivate",headers=headers(t['manager'])).status_code==204
+    assert c.post('/api/login',json={'email':'staff@example.test','password':ctx['passwords']['staff']}).status_code==401
+    issued=c.post(f"/api/users/{u['staff']}/reset-token",headers=headers(t['manager']))
+    fresh=password(); assert c.post('/api/reset-password',json={'token':issued.json['token'],'password':fresh}).status_code==204
+    assert c.post('/api/login',json={'email':'staff@example.test','password':fresh}).status_code==200
+    assert c.post(f"/api/users/{u['staff']}/reactivate",headers=headers(t['manager'])).status_code==409
+    assert c.post(f"/api/users/{u['eho']}/deactivate",headers=headers(a)).status_code==204
+    assert c.post(f"/api/users/{u['eho']}/reactivate",headers=headers(t['manager']),json={'expires_at':future()}).status_code==403
+    assert c.post(f"/api/users/{u['eho']}/reactivate",headers=headers(a),json={}).status_code==400
+    assert c.post(f"/api/users/{u['eho']}/reactivate",headers=headers(a),json={'expires_at':future()}).status_code==204
+    assert c.post('/api/login',json={'email':'eho@example.test','password':ctx['passwords']['eho']}).status_code==401
+    rows=c.get('/api/users',headers=headers(a)).json
+    assert next(x for x in rows if x['id']==u['eho'])['active'] is True
