@@ -53,6 +53,16 @@ def logout():
 def me():
     return jsonify({'id':g.user['id'],'display_name':g.user['display_name'],'role':g.user['role'],'areas':areas_for(db(),g.user)})
 
+@identity.get('/users')
+@auth
+def list_users():
+    if g.user['role'] not in ('admin','manager'): return fail('Forbidden',403)
+    conn=db(); result=[]
+    for user in conn.execute('SELECT id,email,display_name,role,active,expires_at FROM users ORDER BY display_name,id').fetchall():
+        if g.user['role']=='manager' and not manage_target(conn,g.user,user): continue
+        result.append({'id':user['id'],'email':user['email'],'display_name':user['display_name'],'role':user['role'],'active':bool(user['active']),'expires_at':user['expires_at'],'areas':areas_for(conn,user)})
+    return jsonify(result)
+
 @identity.post('/users')
 @auth
 def create_user():
@@ -83,6 +93,28 @@ def deactivate(user_id):
     conn.execute('BEGIN IMMEDIATE')
     try:
         conn.execute('UPDATE users SET active=0 WHERE id=?',(user_id,)); conn.execute('DELETE FROM sessions WHERE user_id=?',(user_id,)); conn.execute('DELETE FROM resets WHERE user_id=?',(user_id,)); audit(conn,g.user['id'],'user_deactivated',user_id); conn.commit()
+    except Exception: conn.rollback(); raise
+    return ('',204)
+
+@identity.post('/users/<user_id>/reactivate')
+@auth
+def reactivate(user_id):
+    conn=db(); target=conn.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
+    if not target: return fail('Not found',404)
+    if not manage_target(conn,g.user,target): return fail('Forbidden',403)
+    if target['active']: return fail('Account already active',409)
+    expiry=target['expires_at']
+    if target['role']=='eho':
+        expiry=body().get('expires_at')
+        if not future_utc(expiry): return fail('Inspector reactivation requires a future UTC expiry')
+    elif expiry and not future_utc(expiry):
+        return fail('Expired account cannot be reactivated without an updated expiry')
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        # Reactivation must not make an old password valid again: an authorised
+        # operator must issue a fresh reset token through a secure channel.
+        conn.execute('UPDATE users SET active=1,expires_at=?,password_hash=? WHERE id=?',(expiry,PH.hash(token()),user_id))
+        audit(conn,g.user['id'],'user_reactivated',user_id,detail={'expires_at':expiry,'password_reset_required':True}); conn.commit()
     except Exception: conn.rollback(); raise
     return ('',204)
 
