@@ -1,5 +1,6 @@
 """Opaque short-lived sessions and constrained account administration."""
 import sqlite3
+import secrets
 import re
 from datetime import datetime, timezone
 from flask import Blueprint, current_app, g, jsonify, request
@@ -68,6 +69,7 @@ def list_users():
 def create_user():
     data=body(); email=data.get('email'); name=data.get('display_name'); role=data.get('role'); password=data.get('password'); areas=data.get('areas'); expiry=data.get('expires_at')
     if g.user['role'] not in ('admin','manager'): return fail('Forbidden',403)
+    if password is None: password=secrets.token_urlsafe(32)  # reset required; never returned or logged
     if not valid_email(email) or not valid_name(name) or not isinstance(role,str) or role not in ROLES or not password_ok(password) or not isinstance(areas,list) or not all(isinstance(a,str) for a in areas): return fail('Invalid user details')
     conn=db(); allowed=set(areas_for(conn,g.user)); chosen=set(areas)
     if len(chosen)!=len(areas) or not chosen.issubset(allowed) or (role!='admin' and not chosen): return fail('Invalid area assignment')
@@ -82,6 +84,32 @@ def create_user():
     except sqlite3.IntegrityError: conn.rollback(); return fail('Unable to create user',409)
     except Exception: conn.rollback(); raise
     return jsonify({'id':ident}),201
+
+@identity.post('/users/<user_id>/edit')
+@auth
+def edit_user(user_id):
+    conn=db(); target=conn.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
+    if not target: return fail('Not found',404)
+    if not manage_target(conn,g.user,target): return fail('Forbidden',403)
+    d=body(); name=d.get('display_name'); email=d.get('email'); role=d.get('role'); areas=d.get('areas')
+    if not valid_name(name) or not valid_email(email) or not isinstance(role,str) or role not in ROLES or not isinstance(areas,list) or not all(isinstance(a,str) for a in areas): return fail('Invalid user details')
+    chosen=set(areas); permitted=set(areas_for(conn,g.user))
+    if len(chosen)!=len(areas) or not chosen.issubset(permitted) or (role!='admin' and not chosen): return fail('Invalid area assignment')
+    if g.user['role']=='manager' and role!='staff': return fail('Forbidden',403)
+    if target['id']==g.user['id'] and (role!=target['role'] or role!='admin'): return fail('Cannot change your own role or area')
+    if role=='eho' and not future_utc(target['expires_at']): return fail('Inspector requires future expiry')
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        conn.execute('UPDATE users SET email=?,display_name=?,role=? WHERE id=?',(email.strip().lower(),name.strip(),role,user_id))
+        conn.execute('DELETE FROM user_areas WHERE user_id=?',(user_id,))
+        conn.executemany('INSERT INTO user_areas(user_id,area_id) VALUES(?,?)',[(user_id,a) for a in sorted(chosen)])
+        # Revocation applies changes to every device, even if the user already signed in.
+        conn.execute('DELETE FROM sessions WHERE user_id=?',(user_id,))
+        audit(conn,g.user['id'],'user_edited',user_id,detail={'role':role,'areas':sorted(chosen)})
+        conn.commit()
+    except sqlite3.IntegrityError: conn.rollback(); return fail('Unable to update user',409)
+    except Exception: conn.rollback(); raise
+    return ('',204)
 
 @identity.post('/users/<user_id>/deactivate')
 @auth

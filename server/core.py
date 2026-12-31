@@ -93,6 +93,9 @@ def create_app(config=None):
     conn=sqlite3.connect(path)
     conn.execute('PRAGMA journal_mode=WAL')
     conn.executescript(Path(__file__).with_name('schema.sql').read_text())
+    # Additive, restart-safe upgrade for Job 3 databases. Existing rows are never deleted.
+    from .migration3c import upgrade
+    upgrade(conn)
     conn.executemany('INSERT OR IGNORE INTO areas(id,name) VALUES(?,?)',AREAS)
     conn.commit(); conn.close()
     app.config['DUMMY_HASH']=PH.hash(token())
@@ -119,7 +122,11 @@ def create_app(config=None):
     from .identity import identity
     from .operations import operations
     from .central import central
+    from .schedules import schedules
+    from .management_reports import management_reports
     app.register_blueprint(central)
     app.register_blueprint(identity,url_prefix='/api')
     app.register_blueprint(operations,url_prefix='/api')
+    app.register_blueprint(schedules,url_prefix='/api')
+    app.register_blueprint(management_reports,url_prefix='/api')
     return app

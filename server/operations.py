@@ -74,17 +74,49 @@ def get_equipment(area):
     if not allowed(area): return fail('Forbidden',403)
     return jsonify([dict(r) for r in db().execute('SELECT * FROM equipment WHERE area_id=? ORDER BY name',(area,))])
 
+def equipment_fields(d, current=None):
+    current=dict(current) if current else {}
+    name=d.get('name',current.get('name')); low=d.get('min_c',current.get('min_c')); high=d.get('max_c',current.get('max_c'))
+    category=d.get('category',current.get('category','Other')); details=d.get('details',current.get('details',''))
+    frequency=d.get('monitoring_frequency',current.get('monitoring_frequency','')); assignee=d.get('assigned_user_id',current.get('assigned_user_id'))
+    active=d.get('active',bool(current.get('active',1)))
+    if not string(name,100) or not string(category,80) or not isinstance(details,str) or len(details)>2000 or not isinstance(frequency,str) or len(frequency)>100 or not isinstance(active,bool): return None
+    if (low is not None and not number(low)) or (high is not None and not number(high)) or (low is not None and high is not None and low>high): return None
+    if assignee is not None and not isinstance(assignee,str): return None
+    return name.strip(),low,high,category.strip(),details.strip(),frequency.strip(),assignee,int(active)
+
+def equipment_assignee_ok(conn,assignee,area):
+    if assignee is None: return True
+    user=conn.execute('SELECT * FROM users WHERE id=? AND active=1',(assignee,)).fetchone()
+    return user is not None and user['role']!='eho' and can_area(conn,user,area)
+
 @operations.post('/areas/<area>/equipment')
 @auth
 def add_equipment(area):
     if not allowed(area,manage=True): return fail('Forbidden',403)
-    d=body(); name=d.get('name'); low=d.get('min_c'); high=d.get('max_c')
-    if not string(name,100) or (low is not None and not number(low)) or (high is not None and not number(high)) or (low is not None and high is not None and low>high): return fail('Invalid equipment')
-    ident=uid(); conn=db(); conn.execute('BEGIN IMMEDIATE')
+    fields=equipment_fields(body()); conn=db()
+    if fields is None or not equipment_assignee_ok(conn,fields[6],area): return fail('Invalid equipment')
+    ident=uid(); conn.execute('BEGIN IMMEDIATE')
     try:
-        conn.execute('INSERT INTO equipment(id,area_id,name,min_c,max_c) VALUES(?,?,?,?,?)',(ident,area,name.strip(),low,high)); audit(conn,g.user['id'],'equipment_created',ident,area); conn.commit()
+        conn.execute('INSERT INTO equipment(id,area_id,name,min_c,max_c,category,details,monitoring_frequency,assigned_user_id,active) VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,area,*fields))
+        audit(conn,g.user['id'],'equipment_created',ident,area,{'name':fields[0]}); conn.commit()
     except Exception: conn.rollback(); raise
     return jsonify({'id':ident}),201
+
+@operations.post('/areas/<area>/equipment/<ident>/edit')
+@auth
+def edit_equipment(area,ident):
+    if not allowed(area,manage=True): return fail('Forbidden',403)
+    conn=db(); current=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=?',(ident,area)).fetchone()
+    if not current: return fail('Not found',404)
+    fields=equipment_fields(body(),current)
+    if fields is None or not equipment_assignee_ok(conn,fields[6],area): return fail('Invalid equipment')
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        conn.execute('UPDATE equipment SET name=?,min_c=?,max_c=?,category=?,details=?,monitoring_frequency=?,assigned_user_id=?,active=? WHERE id=? AND area_id=?',(*fields,ident,area))
+        audit(conn,g.user['id'],'equipment_edited',ident,area,{'previous':dict(current),'new':{'name':fields[0],'min_c':fields[1],'max_c':fields[2],'active':bool(fields[7])}}); conn.commit()
+    except Exception: conn.rollback(); raise
+    return ('',204)
 
 @operations.get('/areas/<area>/checklists/<kind>')
 @auth
@@ -147,6 +179,7 @@ def add_record(area):
         equipment=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=? AND active=1',(payload['equipment_id'],area)).fetchone()
         if equipment is None: return fail('Equipment not found',404)
         temp=payload['temperature_c']; result=(equipment['min_c'] is None or temp>=equipment['min_c']) and (equipment['max_c'] is None or temp<=equipment['max_c'])
+        payload={**payload,'equipment_name_at_reading':equipment['name'],'limits_at_reading':{'min_c':equipment['min_c'],'max_c':equipment['max_c']}}
     elif activity in ('cleaning','delivery','cook','cool','reheat','hothold','probe','pest','training'):
         # Generic development adapter: no automatic food-specific rule calculation yet.
         if set(payload)!={'description','passed'} or not string(payload.get('description'),2000) or not isinstance(payload.get('passed'),bool): return fail('Invalid record')
@@ -158,6 +191,10 @@ def add_record(area):
         # Recheck the version after acquiring the write lock to avoid accepting a stale definition.
         if version and get_latest(conn,area,activity)['id']!=version['id']:
             conn.rollback(); return fail('Checklist changed; refresh',409)
+        if equipment:
+            latest=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=?',(equipment['id'],area)).fetchone()
+            if not latest or dict(latest)!=dict(equipment):
+                conn.rollback(); return fail('Equipment changed; refresh',409)
         conn.execute('INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,equipment_id,checklist_version_id,data) VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,area,activity,g.user['id'],g.user['display_name'],int(result),action.strip(),equipment['id'] if equipment else None,version['id'] if version else None,dump(payload)))
         audit(conn,g.user['id'],'record_created',ident,area,{'activity':activity,'passed':result}); conn.commit()
     except Exception: conn.rollback(); raise
@@ -232,26 +269,6 @@ def import_record(area):
 def area_audit(area):
     if not allowed(area,manage=True): return fail('Forbidden',403)
     return jsonify([dict(r) for r in db().execute('SELECT * FROM audit WHERE area_id=? ORDER BY id DESC LIMIT 500',(area,))])
-
-@operations.route('/areas/<area>/tasks',methods=['GET','POST'])
-@auth
-def tasks(area):
-    if not allowed(area,manage=request.method=='POST'): return fail('Forbidden',403)
-    conn=db()
-    if request.method=='GET':
-        if g.user['role']=='staff': rows=conn.execute('SELECT * FROM scheduled_tasks WHERE area_id=? AND active=1 AND (assigned_user_id IS NULL OR assigned_user_id=?) ORDER BY title',(area,g.user['id']))
-        else: rows=conn.execute('SELECT * FROM scheduled_tasks WHERE area_id=? ORDER BY title',(area,))
-        return jsonify([dict(r) for r in rows])
-    d=body(); title=d.get('title'); recurrence=d.get('recurrence'); assigned=d.get('assigned_user_id')
-    if not string(title,200) or recurrence not in ('daily','weekly','monthly') or (assigned is not None and not isinstance(assigned,str)): return fail('Invalid task')
-    if assigned:
-        target=conn.execute('SELECT * FROM users WHERE id=? AND active=1',(assigned,)).fetchone()
-        if target is None or target['role']=='eho' or not can_area(conn,target,area): return fail('Assignee is not authorised for the area')
-    ident=uid(); conn.execute('BEGIN IMMEDIATE')
-    try:
-        conn.execute('INSERT INTO scheduled_tasks(id,area_id,title,recurrence,assigned_user_id) VALUES(?,?,?,?,?)',(ident,area,title.strip(),recurrence,assigned)); audit(conn,g.user['id'],'task_created',ident,area); conn.commit()
-    except Exception: conn.rollback(); raise
-    return jsonify({'id':ident}),201
 
 @operations.route('/areas/<area>/suppliers',methods=['GET','POST'])
 @auth
