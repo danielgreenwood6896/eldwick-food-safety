@@ -2,7 +2,7 @@
 import sqlite3
 from datetime import datetime, timezone, date
 from zoneinfo import ZoneInfo
-from server.tests.test_backend import ctx, headers, password
+from server.tests.test_backend import ctx, headers, password, create_equipment, approve_draft
 from server.schedules import deadline_instant, task_due
 
 P='/api/areas/bistro-foh'
@@ -25,13 +25,14 @@ def test_user_edit_reassignment_and_permissions(ctx):
 
 def test_equipment_edit_deactivate_and_historical_snapshot(ctx):
     c=ctx['client'];t=ctx['tokens'];a=ctx['admin']
-    eq=c.post(P+'/equipment',headers=headers(t['manager']),json={'name':'Fictional fridge','category':'Fridge','min_c':0,'max_c':5,'monitoring_frequency':'twice daily'});assert eq.status_code==201
+    eq=create_equipment(c,'bistro-foh',t['manager'],a,{'name':'Fictional fridge','category':'Fridge','min_c':0,'max_c':5,'monitoring_frequency':'twice daily'});assert eq.status_code==201
     ident=eq.json['id']
     rec=c.post(P+'/records',headers=headers(t['staff']),json={'activity':'temperature','data':{'equipment_id':ident,'temperature_c':4}});assert rec.status_code==201
     assert c.post(P+f'/equipment/{ident}/edit',headers=headers(t['staff']),json={'name':'bad'}).status_code==403
     assert c.post(P+f'/equipment/{ident}/edit',headers=headers(t['eho']),json={'name':'bad'}).status_code==403
     assert c.post(f'/api/areas/creamery/equipment/{ident}/edit',headers=headers(t['manager']),json={'name':'bad'}).status_code==403
-    assert c.post(P+f'/equipment/{ident}/edit',headers=headers(t['manager']),json={'name':'Renamed fictional fridge','min_c':1,'max_c':4,'active':False}).status_code==204
+    edit=c.post(P+f'/equipment/{ident}/edit',headers=headers(t['manager']),json={'name':'Renamed fictional fridge','min_c':1,'max_c':4,'active':False,'change_reason':'Synthetic edit'});assert edit.status_code==202
+    approve_draft(c,'bistro-foh',edit.json['proposal_id'],t['manager'],a)
     equipment=next(x for x in c.get(P+'/equipment',headers=headers(a)).json if x['id']==ident);assert not equipment['active'] and equipment['max_c']==4
     assert c.post(P+'/records',headers=headers(t['staff']),json={'activity':'temperature','data':{'equipment_id':ident,'temperature_c':3}}).status_code==404
     today=datetime.now(ZoneInfo('Europe/London')).date().isoformat()
@@ -164,7 +165,7 @@ def test_daily_snapshot_includes_temperature_and_corrective_action(ctx):
     from datetime import timedelta
     from server.management_reports import make_report
     c=ctx['client'];a=ctx['admin'];t=ctx['tokens'];now=datetime.now(timezone.utc)
-    eq=c.post(P+'/equipment',headers=headers(a),json={'name':'Report fictional fridge','min_c':0,'max_c':5}).json['id']
+    eq=create_equipment(c,'bistro-foh',a,ctx['second_admin'],{'name':'Report fictional fridge','min_c':0,'max_c':5}).json['id']
     record=c.post(P+'/records',headers=headers(t['staff']),json={'activity':'temperature','data':{'equipment_id':eq,'temperature_c':8},'corrective_action':'Fictional exception action'})
     assert record.status_code==201
     con=sqlite3.connect(ctx['path'],isolation_level=None);con.row_factory=sqlite3.Row

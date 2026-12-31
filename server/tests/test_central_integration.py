@@ -37,6 +37,7 @@ def test_central_multi_role_workflow_and_static_entry(tmp_path):
     q['text']='Edited fictional question';q['temperature']=True;q['min']=0;q['max']=5
     revised=manager.post('/api/areas/deli/checklists/opening',headers=mh,json={'base_version':1,'change':'Fictional edit','questions':[q]})
     assert revised.status_code==202
+    assert manager.post('/api/areas/deli/checklist-proposals/'+revised.json['id']+'/submit',headers=mh,json={}).status_code==200
     revised=admin.post('/api/areas/deli/checklist-proposals/'+revised.json['id']+'/decision',headers=ah,json={'decision':'approved','note':'Independent fictional review'})
     assert revised.status_code==201 and revised.json['version']==2
     assert staff.post('/api/areas/deli/records',headers=sh,json=payload).status_code==409

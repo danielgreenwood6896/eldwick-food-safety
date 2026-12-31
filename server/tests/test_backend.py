@@ -26,11 +26,24 @@ def ctx(tmp_path):
     for role in users:
         r=c.post('/api/login',json={'email':role+'@example.test','password':passwords[role]}); assert r.status_code==200
         tokens[role]=r.json['token']
-    return {'app':app,'client':c,'path':path,'admin':admin,'users':users,'tokens':tokens,'passwords':passwords,'admin_password':password_value}
+    pw2=password();r=c.post('/api/users',headers=headers(admin),json={'email':'admin2@example.test','display_name':'Synthetic second owner','role':'admin','password':pw2,'areas':[]});assert r.status_code==201
+    second=c.post('/api/login',json={'email':'admin2@example.test','password':pw2}).json['token']
+    return {'app':app,'client':c,'path':path,'admin':admin,'second_admin':second,'users':users,'tokens':tokens,'passwords':passwords,'admin_password':password_value}
+
+def approve_draft(c,area,ident,proposer,approver,decision='approved'):
+    p=f'/api/areas/{area}/checklist-proposals/{ident}'
+    assert c.post(p+'/submit',headers=headers(proposer),json={}).status_code==200
+    r=c.post(p+'/decision',headers=headers(approver),json={'decision':decision,'note':'Synthetic independent review'});assert r.status_code==201, r.json
+    return r.json
+
+def create_equipment(c,area,proposer,approver,data):
+    r=c.post(f'/api/areas/{area}/equipment',headers=headers(proposer),json={**data,'change_reason':'Synthetic initial limit'});assert r.status_code==201, r.json
+    if r.json['proposal_id']:approve_draft(c,area,r.json['proposal_id'],proposer,approver)
+    return r
 
 def create_checklist(c,token,approver,area='bistro-foh',text='First'):
     r=c.post(f'/api/areas/{area}/checklists/opening',headers=headers(token),json={'base_version':0,'change':'Initial test','questions':[question(text)]}); assert r.status_code==202
-    approved=c.post(f"/api/areas/{area}/checklist-proposals/{r.json['id']}/decision",headers=headers(approver),json={'decision':'approved','note':'Independent synthetic approval'});assert approved.status_code==201;return approved.json
+    return approve_draft(c,area,r.json['id'],token,approver)
 
 def test_auth_restrictions_and_cross_site(ctx):
     c=ctx['client']; a=ctx['admin']; t=ctx['tokens']
@@ -81,7 +94,7 @@ def test_checklist_version_records_corrections_and_immutability(ctx):
     assert c.post(p+f'/records/{record}/corrections',headers=headers(t['eho']),json={'reason':'x','correction':'x'}).status_code==403
     assert c.post(p+f'/records/{record}/corrections',headers=headers(t['manager']),json={'reason':'Synthetic reason','correction':'Synthetic correction'}).status_code==201
     r=c.post(p+'/checklists/opening',headers=headers(t['manager']),json={'base_version':1,'change':'Edit','questions':[question('Second')]}); assert r.status_code==202
-    r=c.post(p+'/checklist-proposals/'+r.json['id']+'/decision',headers=headers(a),json={'decision':'approved','note':'Independent approval'});assert r.status_code==201 and r.json['version']==2
+    r=approve_draft(c,area,r.json['id'],t['manager'],a);assert r['version']==2
     assert c.post(p+'/checklists/opening',headers=headers(t['manager']),json={'base_version':1,'change':'Stale','questions':[question()]}).status_code==409
     assert c.post(p+'/records',headers=headers(t['staff']),json=payload).status_code==409
     versions=c.get(p+'/checklists/opening',headers=headers(t['eho'])).json; assert versions[1]['questions'][0]['text']=='First'
@@ -94,7 +107,7 @@ def test_checklist_version_records_corrections_and_immutability(ctx):
 
 def test_temperature_permissions_reports_and_synthetic_import(ctx):
     c=ctx['client']; a=ctx['admin']; t=ctx['tokens']; p='/api/areas/bistro-foh'
-    r=c.post(p+'/equipment',headers=headers(t['manager']),json={'name':'Synthetic fridge','min_c':0,'max_c':5}); assert r.status_code==201
+    r=create_equipment(c,'bistro-foh',t['manager'],a,{'name':'Synthetic fridge','min_c':0,'max_c':5}); assert r.status_code==201
     equip=r.json['id']; data={'activity':'temperature','data':{'equipment_id':equip,'temperature_c':9},'passed':True,'submitted_at':'1999-01-01T00:00:00Z'}
     assert c.post(p+'/records',headers=headers(t['staff']),json=data).status_code==400
     data['corrective_action']='Synthetic transfer'; r=c.post(p+'/records',headers=headers(t['staff']),json=data); assert r.status_code==201 and not r.json['passed'] and not r.json['submitted_at'].startswith('1999')
@@ -124,7 +137,7 @@ def test_tasks_and_multi_client_visibility(ctx):
 @pytest.mark.parametrize('area',SITES)
 def test_each_area_has_separate_server_records(ctx,area):
     c=ctx['client']; a=ctx['admin']; p=f'/api/areas/{area}'
-    eq=c.post(p+'/equipment',headers=headers(a),json={'name':'Synthetic unit','max_c':5}); assert eq.status_code==201
+    eq=create_equipment(c,area,a,ctx['second_admin'],{'name':'Synthetic unit','max_c':5}); assert eq.status_code==201
     rec=c.post(p+'/records',headers=headers(a),json={'activity':'temperature','data':{'equipment_id':eq.json['id'],'temperature_c':3}}); assert rec.status_code==201
     today=datetime.now().date().isoformat(); got=c.get(p+'/records',headers=headers(a),query_string={'from':today,'to':today}).json['records']
     assert len(got)==1 and got[0]['id']==rec.json['id'] and got[0]['area_id']==area
@@ -180,7 +193,7 @@ def test_required_photo_is_validated(ctx):
     from PIL import Image
     c=ctx['client']; t=ctx['tokens']; p='/api/areas/bistro-foh'; q=question();q['photo']=True
     proposal=c.post(p+'/checklists/opening',headers=headers(t['manager']),json={'base_version':0,'change':'Synthetic photo','questions':[q]});assert proposal.status_code==202
-    version=c.post(p+'/checklist-proposals/'+proposal.json['id']+'/decision',headers=headers(ctx['admin']),json={'decision':'approved','note':'Photo approved'}).json
+    version=approve_draft(c,'bistro-foh',proposal.json['id'],t['manager'],ctx['admin'])
     answer={'answer':'Yes','temperature_c':3,'note':'Synthetic','photo':'data:image/png;base64,iVBORw0KGgo='}
     data={'activity':'opening','checklist_version_id':version['id'],'data':{'answers':{'q1':answer}}}
     assert c.post(p+'/records',headers=headers(t['staff']),json=data).status_code==400

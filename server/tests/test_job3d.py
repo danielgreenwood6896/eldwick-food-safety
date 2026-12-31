@@ -58,17 +58,20 @@ def test_critical_checklist_proposals_independent_approval_and_rejection(ctx):
     ident=r.json['id'];decision=P+'/checklist-proposals/'+ident+'/decision'
     assert c.get(endpoint,headers=headers(t['staff'])).json==[]
     assert c.post(decision,headers=headers(t['manager']),json={'decision':'approved','note':'Self approval'}).status_code==403
+    assert c.post(P+'/checklist-proposals/'+ident+'/submit',headers=headers(t['manager']),json={}).status_code==200
     assert c.post(decision,headers=headers(t['eho']),json={'decision':'approved','note':'Inspector'}).status_code==403
     assert c.post(decision,headers=headers(a),json={'decision':'approved','note':'Independent check'}).status_code==201
     original=c.get(endpoint,headers=headers(a)).json[0];assert original['version']==1 and original['questions'][0]['max']==5
     q['max']=7
     r=c.post(endpoint,headers=headers(t['manager']),json={'base_version':1,'change':'Increase limit','questions':[q]});assert r.status_code==202
     assert c.get(endpoint,headers=headers(t['staff'])).json[0]['questions'][0]['max']==5
+    assert c.post(P+'/checklist-proposals/'+r.json['id']+'/submit',headers=headers(t['manager']),json={}).status_code==200
     d=P+'/checklist-proposals/'+r.json['id']+'/decision'
     assert c.post(d,headers=headers(a),json={'decision':'rejected','note':'Not safe'}).status_code==201
     assert c.post(d,headers=headers(a),json={'decision':'approved','note':'Retry'}).status_code==409
     assert c.get(endpoint,headers=headers(a)).json[0]['questions'][0]['max']==5
     r=c.post(endpoint,headers=headers(t['manager']),json={'base_version':1,'change':'New proposal','questions':[q]});assert r.status_code==202
+    assert c.post(P+'/checklist-proposals/'+r.json['id']+'/submit',headers=headers(t['manager']),json={}).status_code==200
     d=P+'/checklist-proposals/'+r.json['id']+'/decision'
     assert c.post(d,headers=headers(a),json={'decision':'approved','note':'Reviewed'}).json['version']==2
     versions=c.get(endpoint,headers=headers(t['eho'])).json

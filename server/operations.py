@@ -38,7 +38,7 @@ def valid_questions(items):
     if not isinstance(items,list) or not 1<=len(items)<=100: return False
     seen=set()
     for q in items:
-        if not isinstance(q,dict) or not string(q.get('id'),100) or q['id'] in seen or not string(q.get('text'),500): return False
+        if not isinstance(q,dict) or set(q)-{'id','text','instructions','recurrence','active','mandatory','temperature','note','photo','min','max','safety_critical'} or not string(q.get('id'),100) or q['id'] in seen or not string(q.get('text'),500): return False
         seen.add(q['id'])
         if q.get('recurrence') not in ('daily','weekly','monthly'): return False
         if not all(isinstance(q.get(k),bool) for k in ('active','mandatory','temperature','note','photo')): return False
@@ -77,6 +77,7 @@ def get_equipment(area):
 
 def equipment_fields(d, current=None):
     current=dict(current) if current else {}
+    if set(d)-{'name','min_c','max_c','category','details','monitoring_frequency','assigned_user_id','active','change_reason'}: return None
     name=d.get('name',current.get('name')); low=d.get('min_c',current.get('min_c')); high=d.get('max_c',current.get('max_c'))
     category=d.get('category',current.get('category','Other')); details=d.get('details',current.get('details',''))
     frequency=d.get('monitoring_frequency',current.get('monitoring_frequency','')); assignee=d.get('assigned_user_id',current.get('assigned_user_id'))
@@ -91,32 +92,66 @@ def equipment_assignee_ok(conn,assignee,area):
     user=conn.execute('SELECT * FROM users WHERE id=? AND active=1',(assignee,)).fetchone()
     return user is not None and user['role']!='eho' and can_area(conn,user,area)
 
+def create_proposal(conn,area,kind,target,baseline,desired,reason,actor,base_version=0):
+    ident=uid();stamp=now()
+    conn.execute('INSERT INTO checklist_proposals(id,area_id,kind,base_version,questions,change_note,proposed_by,proposed_at,target_id,baseline,flow_version) VALUES(?,?,?,?,?,?,?,?,?,?,1)',(ident,area,kind,base_version,dump(desired),reason.strip(),actor,stamp,target,dump(baseline) if baseline is not None else None))
+    audit(conn,actor,'proposal_drafted',ident,area,{'kind':kind,'target_id':target,'reason':reason.strip()})
+    return ident
+
+def proposal_fresh(conn,p):
+    if p['kind'] in ('opening','closing'):
+        v=get_latest(conn,p['area_id'],p['kind']);return (v['version'] if v else 0)==p['base_version']
+    table={'equipment':'equipment','task':'scheduled_tasks'}.get(p['kind'])
+    if not table:return False
+    row=conn.execute('SELECT * FROM '+table+' WHERE id=? AND area_id=?',(p['target_id'],p['area_id'])).fetchone()
+    return bool(row and dict(row)==json.loads(p['baseline']))
+
+def may_approve(conn,user,area):
+    return user['role']=='admin' or (user['role']=='manager' and bool(conn.execute('SELECT 1 FROM approval_grants WHERE user_id=? AND area_id=?',(user['id'],area)).fetchone()))
+
 @operations.post('/areas/<area>/equipment')
 @auth
 def add_equipment(area):
     if not allowed(area,manage=True): return fail('Forbidden',403)
-    fields=equipment_fields(body()); conn=db()
+    d=body();fields=equipment_fields(d);conn=db()
     if fields is None or not equipment_assignee_ok(conn,fields[6],area): return fail('Invalid equipment')
-    ident=uid(); conn.execute('BEGIN IMMEDIATE')
+    critical=fields[1] is not None or fields[2] is not None
+    if critical and not string(d.get('change_reason'),2000): return fail('Reason for safety limit required')
+    ident=uid();conn.execute('BEGIN IMMEDIATE')
     try:
-        conn.execute('INSERT INTO equipment(id,area_id,name,min_c,max_c,category,details,monitoring_frequency,assigned_user_id,active) VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,area,*fields))
-        audit(conn,g.user['id'],'equipment_created',ident,area,{'name':fields[0]}); conn.commit()
-    except Exception: conn.rollback(); raise
-    return jsonify({'id':ident}),201
+        initial=(fields[0],None,None,*fields[3:7],0) if critical else fields
+        conn.execute('INSERT INTO equipment(id,area_id,name,min_c,max_c,category,details,monitoring_frequency,assigned_user_id,active) VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,area,*initial))
+        proposal=None
+        if critical:
+            current=conn.execute('SELECT * FROM equipment WHERE id=?',(ident,)).fetchone()
+            desired=dict(zip(('name','min_c','max_c','category','details','monitoring_frequency','assigned_user_id','active'),fields));desired['active']=bool(desired['active'])
+            proposal=create_proposal(conn,area,'equipment',ident,dict(current),desired,d['change_reason'],g.user['id'])
+        audit(conn,g.user['id'],'equipment_created',ident,area,{'name':fields[0],'inactive_until_approval':critical});conn.commit()
+    except Exception:conn.rollback();raise
+    return jsonify({'id':ident,'proposal_id':proposal,'status':'draft' if proposal else 'active'}),201
 
 @operations.post('/areas/<area>/equipment/<ident>/edit')
 @auth
 def edit_equipment(area,ident):
     if not allowed(area,manage=True): return fail('Forbidden',403)
-    conn=db(); current=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=?',(ident,area)).fetchone()
-    if not current: return fail('Not found',404)
-    fields=equipment_fields(body(),current)
-    if fields is None or not equipment_assignee_ok(conn,fields[6],area): return fail('Invalid equipment')
-    conn.execute('BEGIN IMMEDIATE')
+    conn=db();d=body();conn.execute('BEGIN IMMEDIATE')
     try:
+        current=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=?',(ident,area)).fetchone()
+        if not current:conn.rollback();return fail('Not found',404)
+        fields=equipment_fields(d,current)
+        if fields is None or not equipment_assignee_ok(conn,fields[6],area):conn.rollback();return fail('Invalid equipment')
+        if (fields[1],fields[2])!=(current['min_c'],current['max_c']) or ((current['min_c'] is not None or current['max_c'] is not None) and (fields[7]!=current['active'] or fields[5]!=current['monitoring_frequency'])):
+            if not string(d.get('change_reason'),2000):conn.rollback();return fail('Reason for safety limit required')
+            desired=dict(zip(('name','min_c','max_c','category','details','monitoring_frequency','assigned_user_id','active'),fields));desired['active']=bool(desired['active'])
+            proposal=create_proposal(conn,area,'equipment',ident,dict(current),desired,d['change_reason'],g.user['id']);conn.commit()
+            return jsonify({'proposal_id':proposal,'status':'draft'}),202
+        # A newly created controlled device is only a placeholder until its first
+        # critical proposal is approved. It must not be activated as an ordinary edit.
+        if fields[7] and not current['active'] and current['config_version_id'] is None and conn.execute("SELECT 1 FROM checklist_proposals WHERE area_id=? AND kind='equipment' AND target_id=?",(area,ident)).fetchone():
+            conn.rollback();return fail('Initial safety configuration requires approval',409)
         conn.execute('UPDATE equipment SET name=?,min_c=?,max_c=?,category=?,details=?,monitoring_frequency=?,assigned_user_id=?,active=? WHERE id=? AND area_id=?',(*fields,ident,area))
-        audit(conn,g.user['id'],'equipment_edited',ident,area,{'previous':dict(current),'new':{'name':fields[0],'min_c':fields[1],'max_c':fields[2],'active':bool(fields[7])}}); conn.commit()
-    except Exception: conn.rollback(); raise
+        audit(conn,g.user['id'],'equipment_edited',ident,area,{'previous':dict(current),'new':{'name':fields[0],'min_c':fields[1],'max_c':fields[2],'active':bool(fields[7])}});conn.commit()
+    except Exception:conn.rollback();raise
     return ('',204)
 
 @operations.get('/areas/<area>/checklists/<kind>')
@@ -145,43 +180,100 @@ def add_version(area,kind):
         if previous!=base: conn.rollback(); return fail('Checklist changed; refresh before saving',409)
         ident=uid()
         if critical_change(last,questions):
-            conn.execute('INSERT INTO checklist_proposals(id,area_id,kind,base_version,questions,change_note,proposed_by,proposed_at) VALUES(?,?,?,?,?,?,?,?)',(ident,area,kind,previous,dump(questions),change.strip(),g.user['id'],now()))
-            audit(conn,g.user['id'],'checklist_proposed',ident,area,{'kind':kind,'base_version':previous,'change':change.strip()});conn.commit()
-            return jsonify({'id':ident,'status':'pending_approval'}),202
+            ident=create_proposal(conn,area,kind,None,None,questions,change,g.user['id'],previous);conn.commit()
+            return jsonify({'id':ident,'status':'draft'}),202
         conn.execute('INSERT INTO checklist_versions(id,area_id,kind,version,questions,change_note,created_by) VALUES(?,?,?,?,?,?,?)',(ident,area,kind,previous+1,dump(questions),change.strip(),g.user['id']))
         audit(conn,g.user['id'],'checklist_published',ident,area,{'kind':kind,'version':previous+1,'change':change.strip()}); conn.commit()
     except Exception: conn.rollback(); raise
     return jsonify({'id':ident,'version':previous+1}),201
 
+@operations.route('/areas/<area>/approval-grants',methods=['GET','POST'])
+@auth
+def grants(area):
+    if not allowed(area,manage=True): return fail('Forbidden',403)
+    conn=db()
+    if request.method=='GET':
+        return jsonify([dict(r) for r in conn.execute('SELECT a.user_id,u.display_name,a.granted_by,a.granted_at FROM approval_grants a JOIN users u ON u.id=a.user_id WHERE a.area_id=? ORDER BY u.display_name',(area,))])
+    if g.user['role']!='admin':return fail('Forbidden',403)
+    d=body();ident=d.get('user_id');enabled=d.get('enabled')
+    if set(d)!={'user_id','enabled'} or not isinstance(ident,str) or not isinstance(enabled,bool):return fail('Invalid grant')
+    user=conn.execute("SELECT * FROM users WHERE id=? AND role='manager' AND active=1",(ident,)).fetchone()
+    if not user or not can_area(conn,user,area):return fail('Manager must be active and assigned to this area')
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        if enabled:conn.execute('INSERT OR IGNORE INTO approval_grants(user_id,area_id,granted_by,granted_at) VALUES(?,?,?,?)',(ident,area,g.user['id'],now()))
+        else:conn.execute('DELETE FROM approval_grants WHERE user_id=? AND area_id=?',(ident,area))
+        audit(conn,g.user['id'],'approval_grant_changed',ident,area,{'enabled':enabled});conn.commit()
+    except Exception:conn.rollback();raise
+    return ('',204)
+
 @operations.get('/areas/<area>/checklist-proposals')
 @auth
 def list_proposals(area):
-    if not allowed(area,manage=True): return fail('Forbidden',403)
-    rows=db().execute('SELECT p.*,d.decision,d.note AS decision_note,d.decided_by,d.decided_at,d.version_id FROM checklist_proposals p LEFT JOIN checklist_decisions d ON d.proposal_id=p.id WHERE p.area_id=? ORDER BY p.proposed_at DESC,p.id',(area,)).fetchall()
-    return jsonify([{**dict(r),'questions':json.loads(r['questions']),'status':r['decision'] or 'pending'} for r in rows])
+    if not allowed(area,manage=True):return fail('Forbidden',403)
+    conn=db();rows=conn.execute('SELECT p.*,u.display_name AS proposer_name,d.decision,d.note AS decision_note,d.decided_by,d.decided_at,d.version_id,v.display_name AS approver_name,s.submitted_at FROM checklist_proposals p JOIN users u ON u.id=p.proposed_by LEFT JOIN checklist_decisions d ON d.proposal_id=p.id LEFT JOIN users v ON v.id=d.decided_by LEFT JOIN proposal_submissions s ON s.proposal_id=p.id WHERE p.area_id=? ORDER BY p.proposed_at DESC,p.id',(area,)).fetchall()
+    out=[]
+    for r in rows:
+        status=r['decision'] or ('draft' if r['flow_version'] and not r['submitted_at'] else 'pending')
+        if status in ('draft','pending') and not proposal_fresh(conn,r):status='superseded'
+        data={**dict(r),'questions':json.loads(r['questions']),'baseline':json.loads(r['baseline']) if r['baseline'] else None,'status':status,'can_decide':may_approve(conn,g.user,area) and g.user['id']!=r['proposed_by']}
+        out.append(data)
+    return jsonify(out)
 
-@operations.post('/areas/<area>/checklist-proposals/<ident>/decision')
+@operations.post('/areas/<area>/checklist-proposals/<ident>/submit')
 @auth
-def decide_proposal(area,ident):
-    if not allowed(area,manage=True): return fail('Forbidden',403)
-    d=body(); decision=d.get('decision');note=d.get('note')
-    if set(d)!={'decision','note'} or decision not in ('approved','rejected') or not string(note,2000): return fail('Decision and reason required')
+def submit_proposal(area,ident):
+    if not allowed(area,manage=True):return fail('Forbidden',403)
     conn=db();conn.execute('BEGIN IMMEDIATE')
     try:
         p=conn.execute('SELECT * FROM checklist_proposals WHERE id=? AND area_id=?',(ident,area)).fetchone()
         if not p:conn.rollback();return fail('Not found',404)
-        if p['proposed_by']==g.user['id']:conn.rollback();return fail('Independent approval required',403)
-        if conn.execute('SELECT 1 FROM checklist_decisions WHERE proposal_id=?',(ident,)).fetchone():conn.rollback();return fail('Proposal already decided',409)
-        version_id=None;version=None
-        if decision=='approved':
-            last=get_latest(conn,area,p['kind']); previous=last['version'] if last else 0
-            if previous!=p['base_version']:conn.rollback();return fail('Checklist changed since proposal; create a fresh proposal',409)
-            version=previous+1; version_id=uid()
-            conn.execute('INSERT INTO checklist_versions(id,area_id,kind,version,questions,change_note,created_by) VALUES(?,?,?,?,?,?,?)',(version_id,area,p['kind'],version,p['questions'],p['change_note'],p['proposed_by']))
-        conn.execute('INSERT INTO checklist_decisions(id,proposal_id,decided_by,decided_at,decision,note,version_id) VALUES(?,?,?,?,?,?,?)',(uid(),ident,g.user['id'],now(),decision,note.strip(),version_id))
-        audit(conn,g.user['id'],'checklist_'+decision,ident,area,{'version_id':version_id,'note':note.strip()});conn.commit()
+        if p['proposed_by']!=g.user['id']:conn.rollback();return fail('Only the proposer may submit',403)
+        if not p['flow_version'] or conn.execute('SELECT 1 FROM proposal_submissions WHERE proposal_id=?',(ident,)).fetchone() or conn.execute('SELECT 1 FROM checklist_decisions WHERE proposal_id=?',(ident,)).fetchone():conn.rollback();return fail('Already submitted or decided',409)
+        if not proposal_fresh(conn,p):conn.rollback();return fail('Proposal superseded; create a new draft',409)
+        conn.execute('INSERT INTO proposal_submissions(proposal_id,submitted_by,submitted_at) VALUES(?,?,?)',(ident,g.user['id'],now()))
+        audit(conn,g.user['id'],'proposal_submitted',ident,area);conn.commit()
     except Exception:conn.rollback();raise
-    return jsonify({'decision':decision,'version':version,'id':version_id}),201
+    return jsonify({'status':'pending'}),200
+
+@operations.post('/areas/<area>/checklist-proposals/<ident>/decision')
+@auth
+def decide_proposal(area,ident):
+    if not allowed(area,manage=True):return fail('Forbidden',403)
+    d=body();decision=d.get('decision');note=d.get('note')
+    if set(d)!={'decision','note'} or decision not in ('approved','rejected') or not string(note,2000):return fail('Decision and reason required')
+    conn=db();conn.execute('BEGIN IMMEDIATE')
+    try:
+        p=conn.execute('SELECT * FROM checklist_proposals WHERE id=? AND area_id=?',(ident,area)).fetchone()
+        if not p:conn.rollback();return fail('Not found',404)
+        if not may_approve(conn,g.user,area) or p['proposed_by']==g.user['id']:conn.rollback();return fail('Independent authorised approver required',403)
+        if conn.execute('SELECT 1 FROM checklist_decisions WHERE proposal_id=?',(ident,)).fetchone():conn.rollback();return fail('Proposal already decided',409)
+        if p['flow_version'] and not conn.execute('SELECT 1 FROM proposal_submissions WHERE proposal_id=?',(ident,)).fetchone():conn.rollback();return fail('Proposal has not been submitted',409)
+        if not proposal_fresh(conn,p):conn.rollback();return fail('Proposal superseded; create a new draft',409)
+        version_id=None;version=None;config_id=None;stamp=now()
+        if decision=='approved' and p['kind'] in ('opening','closing'):
+            version=p['base_version']+1;version_id=uid()
+            conn.execute('INSERT INTO checklist_versions(id,area_id,kind,version,questions,change_note,created_by) VALUES(?,?,?,?,?,?,?)',(version_id,area,p['kind'],version,p['questions'],p['change_note'],p['proposed_by']))
+        elif decision=='approved' and p['kind'] in ('equipment','task'):
+            previous=json.loads(p['baseline']);desired=json.loads(p['questions']);config_id=uid()
+            if p['kind']=='equipment':
+                fields=equipment_fields(desired,previous)
+                if fields is None or not equipment_assignee_ok(conn,fields[6],area):conn.rollback();return fail('Invalid or outdated equipment proposal',409)
+                conn.execute('UPDATE equipment SET name=?,min_c=?,max_c=?,category=?,details=?,monitoring_frequency=?,assigned_user_id=?,active=?,config_version_id=? WHERE id=? AND area_id=?',(*fields,config_id,p['target_id'],area))
+                current=dict(conn.execute('SELECT * FROM equipment WHERE id=?',(p['target_id'],)).fetchone())
+            else:
+                from .schedules import validate_task,assignment_ok,task_values,SQL_FIELDS
+                t=validate_task({k:v for k,v in desired.items() if k in SQL_FIELDS.split(',')},previous)
+                if t is None or not assignment_ok(conn,t,area):conn.rollback();return fail('Invalid or outdated task proposal',409)
+                conn.execute('UPDATE scheduled_tasks SET '+','.join(k+'=?' for k in SQL_FIELDS.split(','))+',config_version_id=? WHERE id=? AND area_id=?',(*task_values(t),config_id,p['target_id'],area))
+                current=dict(conn.execute('SELECT * FROM scheduled_tasks WHERE id=?',(p['target_id'],)).fetchone())
+            version=1+conn.execute('SELECT COUNT(*) FROM configuration_versions WHERE area_id=? AND entity_type=? AND entity_id=?',(area,p['kind'],p['target_id'])).fetchone()[0]
+            conn.execute('INSERT INTO configuration_versions(id,area_id,entity_type,entity_id,version,before_json,after_json,proposal_id,proposer_id,proposed_at,approver_id,approved_at,effective_at,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(config_id,area,p['kind'],p['target_id'],version,p['baseline'],dump(current),p['id'],p['proposed_by'],p['proposed_at'],g.user['id'],stamp,stamp,p['change_note']))
+        elif decision=='approved':conn.rollback();return fail('Unsupported proposal type',409)
+        conn.execute('INSERT INTO checklist_decisions(id,proposal_id,decided_by,decided_at,decision,note,version_id) VALUES(?,?,?,?,?,?,?)',(uid(),ident,g.user['id'],stamp,decision,note.strip(),version_id))
+        audit(conn,g.user['id'],'proposal_'+decision,ident,area,{'version_id':version_id,'config_version_id':config_id,'note':note.strip()});conn.commit()
+    except Exception:conn.rollback();raise
+    return jsonify({'decision':decision,'version':version,'id':version_id or config_id}),201
 
 def checklist_result(version,answers):
     if not isinstance(answers,dict): return None
@@ -221,8 +313,9 @@ def add_record(area):
         if set(payload)!={'equipment_id','temperature_c'} or not isinstance(payload.get('equipment_id'),str) or not number(payload.get('temperature_c')): return fail('Invalid temperature')
         equipment=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=? AND active=1',(payload['equipment_id'],area)).fetchone()
         if equipment is None: return fail('Equipment not found',404)
+        if equipment['min_c'] is None and equipment['max_c'] is None: return fail('Equipment has no active temperature limits',409)
         temp=payload['temperature_c']; result=(equipment['min_c'] is None or temp>=equipment['min_c']) and (equipment['max_c'] is None or temp<=equipment['max_c'])
-        payload={**payload,'equipment_name_at_reading':equipment['name'],'limits_at_reading':{'min_c':equipment['min_c'],'max_c':equipment['max_c']}}
+        payload={**payload,'equipment_name_at_reading':equipment['name'],'limits_at_reading':{'min_c':equipment['min_c'],'max_c':equipment['max_c']},'equipment_config_version_id':equipment['config_version_id']}
     elif activity in ('cleaning','delivery','cook','cool','reheat','hothold','probe','pest','training'):
         # Generic development adapter: no automatic food-specific rule calculation yet.
         if set(payload)!={'description','passed'} or not string(payload.get('description'),2000) or not isinstance(payload.get('passed'),bool): return fail('Invalid record')

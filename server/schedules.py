@@ -6,13 +6,13 @@ from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 from flask import Blueprint, g, jsonify, request
 from .core import audit, auth, can_area, db, dump, fail, uid
-from .operations import allowed, body, number, string, valid_photo
+from .operations import allowed, body, number, string, valid_photo, create_proposal
 
 schedules=Blueprint('schedules',__name__)
 UK=ZoneInfo('Europe/London')
 RECURRENCES={'daily','weekdays','weekly','monthly','four_weekly','quarterly','annually','custom'}
 CATEGORIES={'opening','afternoon','closing','cleaning','temperature','delivery','maintenance','other'}
-FIELDS={'title','recurrence','assigned_user_id','deadline','category','instructions','priority','mandatory','sort_order','weekdays','anchor_date','interval_days','assigned_role','requires_temperature','requires_photo','requires_note','min_c','max_c','active'}
+FIELDS={'title','recurrence','assigned_user_id','deadline','category','instructions','priority','mandatory','sort_order','weekdays','anchor_date','interval_days','assigned_role','requires_temperature','requires_photo','requires_note','min_c','max_c','active','safety_critical'}
 
 def parse_day(value):
     try:
@@ -50,16 +50,16 @@ def task_due(t,day):
 
 def serial_task(row):
     v=dict(row); v['weekdays']=json.loads(v['weekdays']);
-    for k in ('active','mandatory','requires_temperature','requires_photo','requires_note'): v[k]=bool(v[k])
+    for k in ('active','mandatory','requires_temperature','requires_photo','requires_note','safety_critical'): v[k]=bool(v[k])
     return v
 
 def validate_task(data,current=None):
     if not isinstance(data,dict) or set(data)-FIELDS: return None
-    base=serial_task(current) if current else {'title':'','recurrence':'daily','assigned_user_id':None,'deadline':None,'category':'other','instructions':'','priority':'normal','mandatory':True,'sort_order':0,'weekdays':[],'anchor_date':None,'interval_days':None,'assigned_role':None,'requires_temperature':False,'requires_photo':False,'requires_note':False,'min_c':None,'max_c':None,'active':True}
+    base=serial_task(current) if current else {'title':'','recurrence':'daily','assigned_user_id':None,'deadline':None,'category':'other','instructions':'','priority':'normal','mandatory':True,'sort_order':0,'weekdays':[],'anchor_date':None,'interval_days':None,'assigned_role':None,'requires_temperature':False,'requires_photo':False,'requires_note':False,'min_c':None,'max_c':None,'active':True,'safety_critical':False}
     base.update(data)
     if not string(base['title'],200) or base['recurrence'] not in RECURRENCES or base['category'] not in CATEGORIES or base['priority'] not in {'low','normal','high'}: return None
     if not isinstance(base['instructions'],str) or len(base['instructions'])>2000: return None
-    if any(not isinstance(base[x],bool) for x in ('mandatory','active','requires_temperature','requires_photo','requires_note')): return None
+    if any(not isinstance(base[x],bool) for x in ('mandatory','active','requires_temperature','requires_photo','requires_note','safety_critical')): return None
     if not isinstance(base['sort_order'],int) or isinstance(base['sort_order'],bool) or abs(base['sort_order'])>100000: return None
     if base['deadline'] is not None and (not isinstance(base['deadline'],str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',base['deadline'])): return None
     weekdays=base['weekdays']
@@ -83,41 +83,60 @@ def assignment_ok(conn,t,area):
     return user is not None and user['role']!='eho' and can_area(conn,user,area)
 
 def task_values(t):
-    return (t['title'].strip(),t['recurrence'],t['assigned_user_id'],t['deadline'],t['category'],t['instructions'].strip(),t['priority'],int(t['mandatory']),t['sort_order'],dump(sorted(t['weekdays'])),t['anchor_date'],t['interval_days'],t['assigned_role'],int(t['requires_temperature']),int(t['requires_photo']),int(t['requires_note']),t['min_c'],t['max_c'],int(t['active']))
+    return (t['title'].strip(),t['recurrence'],t['assigned_user_id'],t['deadline'],t['category'],t['instructions'].strip(),t['priority'],int(t['mandatory']),t['sort_order'],dump(sorted(t['weekdays'])),t['anchor_date'],t['interval_days'],t['assigned_role'],int(t['requires_temperature']),int(t['requires_photo']),int(t['requires_note']),t['min_c'],t['max_c'],int(t['active']),int(t['safety_critical']))
 
-SQL_FIELDS='title,recurrence,assigned_user_id,deadline,category,instructions,priority,mandatory,sort_order,weekdays,anchor_date,interval_days,assigned_role,requires_temperature,requires_photo,requires_note,min_c,max_c,active'
+SQL_FIELDS='title,recurrence,assigned_user_id,deadline,category,instructions,priority,mandatory,sort_order,weekdays,anchor_date,interval_days,assigned_role,requires_temperature,requires_photo,requires_note,min_c,max_c,active,safety_critical'
+
+def critical_task(t):
+    return bool(t['safety_critical'] or t['requires_temperature'] or t['min_c'] is not None or t['max_c'] is not None)
 
 @schedules.route('/areas/<area>/tasks',methods=['GET','POST'])
 @auth
 def tasks(area):
-    if not allowed(area,manage=request.method=='POST'): return fail('Forbidden',403)
+    if not allowed(area,manage=request.method=='POST'):return fail('Forbidden',403)
     conn=db()
     if request.method=='GET':
         if g.user['role']=='staff': rows=conn.execute("SELECT * FROM scheduled_tasks WHERE area_id=? AND active=1 AND (assigned_user_id IS NULL OR assigned_user_id=?) AND (assigned_role IS NULL OR assigned_role='staff') ORDER BY sort_order,title",(area,g.user['id']))
         else: rows=conn.execute('SELECT * FROM scheduled_tasks WHERE area_id=? ORDER BY sort_order,title',(area,))
         return jsonify([serial_task(r) for r in rows])
-    t=validate_task(body())
-    if not t or not assignment_ok(conn,t,area): return fail('Invalid task or assignee')
-    ident=uid(); conn.execute('BEGIN IMMEDIATE')
+    d=body();reason=d.pop('change_reason',None);t=validate_task(d)
+    if not t or not assignment_ok(conn,t,area):return fail('Invalid task or assignee')
+    critical=critical_task(t)
+    if critical and not string(reason,2000):return fail('Reason for critical task required')
+    ident=uid();conn.execute('BEGIN IMMEDIATE')
     try:
-        conn.execute(f'INSERT INTO scheduled_tasks(id,area_id,{SQL_FIELDS}) VALUES({",".join("?" for _ in range(21))})',(ident,area,*task_values(t)))
-        audit(conn,g.user['id'],'task_created',ident,area,{'task':t}); conn.commit()
-    except Exception: conn.rollback(); raise
-    return jsonify({'id':ident}),201
+        initial={**t,'min_c':None,'max_c':None,'requires_temperature':False,'safety_critical':False,'active':False} if critical else t
+        conn.execute(f'INSERT INTO scheduled_tasks(id,area_id,{SQL_FIELDS}) VALUES({",".join("?" for _ in range(2+len(SQL_FIELDS.split(","))))})',(ident,area,*task_values(initial)))
+        proposal=None
+        if critical:
+            current=conn.execute('SELECT * FROM scheduled_tasks WHERE id=?',(ident,)).fetchone()
+            proposal=create_proposal(conn,area,'task',ident,dict(current),t,reason,g.user['id'])
+        audit(conn,g.user['id'],'task_created',ident,area,{'task':initial,'inactive_until_approval':critical});conn.commit()
+    except Exception:conn.rollback();raise
+    return jsonify({'id':ident,'proposal_id':proposal,'status':'draft' if proposal else 'active'}),201
 
 @schedules.post('/areas/<area>/tasks/<ident>/edit')
 @auth
 def edit_task(area,ident):
-    if not allowed(area,manage=True): return fail('Forbidden',403)
-    conn=db(); row=conn.execute('SELECT * FROM scheduled_tasks WHERE id=? AND area_id=?',(ident,area)).fetchone()
-    if not row: return fail('Not found',404)
-    t=validate_task(body(),row)
-    if not t or not assignment_ok(conn,t,area): return fail('Invalid task or assignee')
-    conn.execute('BEGIN IMMEDIATE')
+    if not allowed(area,manage=True):return fail('Forbidden',403)
+    conn=db();d=body();reason=d.pop('change_reason',None);conn.execute('BEGIN IMMEDIATE')
     try:
+        row=conn.execute('SELECT * FROM scheduled_tasks WHERE id=? AND area_id=?',(ident,area)).fetchone()
+        if not row:conn.rollback();return fail('Not found',404)
+        t=validate_task(d,row)
+        if not t or not assignment_ok(conn,t,area):conn.rollback();return fail('Invalid task or assignee')
+        old=serial_task(row);keys=('requires_temperature','min_c','max_c','safety_critical','instructions','requires_note','requires_photo','active','mandatory','recurrence','weekdays','anchor_date','interval_days','deadline')
+        critical=(critical_task(old) or critical_task(t)) and any(old[k]!=t[k] for k in keys)
+        if critical:
+            if not string(reason,2000):conn.rollback();return fail('Reason for critical task required')
+            proposal=create_proposal(conn,area,'task',ident,dict(row),t,reason,g.user['id']);conn.commit()
+            return jsonify({'proposal_id':proposal,'status':'draft'}),202
+        # Do not activate the unconfigured placeholder of a new critical task.
+        if t['active'] and not row['active'] and row['config_version_id'] is None and conn.execute("SELECT 1 FROM checklist_proposals WHERE area_id=? AND kind='task' AND target_id=?",(area,ident)).fetchone():
+            conn.rollback();return fail('Initial safety configuration requires approval',409)
         conn.execute('UPDATE scheduled_tasks SET '+','.join(k+'=?' for k in SQL_FIELDS.split(','))+' WHERE id=? AND area_id=?',(*task_values(t),ident,area))
-        audit(conn,g.user['id'],'task_edited',ident,area,{'previous':serial_task(row),'new':t}); conn.commit()
-    except Exception: conn.rollback(); raise
+        audit(conn,g.user['id'],'task_edited',ident,area,{'previous':old,'new':t});conn.commit()
+    except Exception:conn.rollback();raise
     return ('',204)
 
 @schedules.route('/areas/<area>/schedule',methods=['GET','POST'])
