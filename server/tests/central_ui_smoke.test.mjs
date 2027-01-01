@@ -45,7 +45,7 @@ test('task form keeps deadlines optional and scrolls focused controls clear of n
   assert.match(script,/ffield\('deadline','Deadline \(UK local time, optional\)',x\.deadline,'time'\)/);
   assert.match(script,/deadline:form\.elements\.deadline\.value\|\|null/);
   assert.match(script,/<summary>Version \$\{v\.version\}/);
-  assert.match(styles,/#view :is\(input,select,textarea\)\{scroll-margin-block-start:5rem\}/);
+  assert.match(styles,/#view :is\(input,select,textarea\)\{scroll-margin-block-start:5rem;scroll-margin-block-end:1rem\}/);
   assert.match(smoke,/\[\[1280,900\],\[768,900\],\[390,844\]\]/);
   assert.match(smoke,/result\.top>=result\.obstruction&&result\.bottom<=result\.height/);
   assert.match(smoke,/title\.value='Synthetic task deadline validation';title\.dispatchEvent/);
