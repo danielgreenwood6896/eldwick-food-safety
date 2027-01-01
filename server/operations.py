@@ -162,11 +162,18 @@ def get_versions(area,kind):
     return jsonify([serialize_version(r) for r in db().execute('SELECT * FROM checklist_versions WHERE area_id=? AND kind=? ORDER BY version DESC',(area,kind))])
 
 def critical_change(previous, questions):
-    """Server-enforced approval for changed temperature/limit or explicitly critical questions."""
+    """Require approval for changed controls and any change to an existing mandatory question."""
     old={q['id']:q for q in (json.loads(previous['questions']) if previous else [])}
     new={q['id']:q for q in questions}
     def critical(q): return bool(q and (q.get('safety_critical') or q.get('temperature') or q.get('min') is not None or q.get('max') is not None))
-    return any(old.get(k)!=new.get(k) and (critical(old.get(k)) or critical(new.get(k))) for k in old.keys() | new.keys())
+    return any(
+        old.get(k)!=new.get(k) and (
+            critical(old.get(k)) or critical(new.get(k))
+            or bool(old.get(k) and old[k].get('mandatory'))
+            or bool(new.get(k) and new[k].get('mandatory') and not (old.get(k) and old[k].get('mandatory')))
+        )
+        for k in old.keys() | new.keys()
+    )
 
 @operations.post('/areas/<area>/checklists/<kind>')
 @auth

@@ -9,17 +9,27 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from server.core import bootstrap,create_app
 p=Path(sys.argv[1]).resolve(); assert p.is_dir() and not any(p.iterdir()), 'Use a new empty private directory'; app=create_app({'TESTING':True,'DATABASE':str(p/'test.sqlite3')})
-pw={x:secrets.token_urlsafe(18) for x in ['admin','manager','staff','eho']}
+pw={x:secrets.token_urlsafe(18) for x in ['admin','manager','staff','eho','reviewer']}
 con=sqlite3.connect(str(p/'test.sqlite3'),isolation_level=None);bootstrap(con,'admin@example.test','Synthetic admin',pw['admin']);con.close()
 c=app.test_client();tok=c.post('/api/login',json={'email':'admin@example.test','password':pw['admin']}).json['token']; hdr={'Authorization':'Bearer '+tok}
-for role,areas in [('manager',['deli','bistro-foh']),('staff',['deli']),('eho',['deli'])]:
+for role,areas in [('manager',['deli','bistro-foh']),('staff',['deli']),('eho',['deli']),('reviewer',['deli'])]:
  d={'email':role+'@example.test','display_name':'Synthetic '+role,'password':pw[role],'role':role,'areas':areas}
+ if role=='reviewer': d['role']='manager'
  if role=='eho': d['expires_at']=(datetime.now(timezone.utc)+timedelta(hours=2)).isoformat(timespec='milliseconds').replace('+00:00','Z')
  r=c.post('/api/users',json=d,headers=hdr);assert r.status_code==201,r.json
+reviewer_id=c.get('/api/users',headers=hdr).json
+reviewer_id=next(x['id'] for x in reviewer_id if x['email']=='reviewer@example.test')
+assert c.post('/api/areas/deli/approval-grants',json={'user_id':reviewer_id,'enabled':True},headers=hdr).status_code==204
+manager_token=c.post('/api/login',json={'email':'manager@example.test','password':pw['manager']}).json['token']
+manager_hdr={'Authorization':'Bearer '+manager_token}
 q={'id':'synthetic-q1','text':'Fictional readiness check','instructions':'Synthetic only','active':True,'mandatory':True,'recurrence':'daily','temperature':False,'note':False,'photo':False,'min':None,'max':None}
-for area in ['deli','bistro-foh','bistro-boh','creamery']:
+for area in ['deli','bistro-foh']:
  for kind in ['opening','closing']:
-  r=c.post(f'/api/areas/{area}/checklists/{kind}',json={'base_version':0,'questions':[q],'change':'Synthetic initial version'},headers=hdr);assert r.status_code==201,r.json
-r=c.post('/api/areas/deli/equipment',json={'name':'Fictional fridge','min_c':0,'max_c':5},headers=hdr);assert r.status_code==201
+  r=c.post(f'/api/areas/{area}/checklists/{kind}',json={'base_version':0,'questions':[q],'change':'Synthetic initial version'},headers=manager_hdr);assert r.status_code==202,r.json
+  assert c.post(f'/api/areas/{area}/checklist-proposals/{r.json["id"]}/submit',json={},headers=manager_hdr).status_code==200
+  assert c.post(f'/api/areas/{area}/checklist-proposals/{r.json["id"]}/decision',json={'decision':'approved','note':'Synthetic initial approval'},headers=hdr).status_code==201
+r=c.post('/api/areas/deli/equipment',json={'name':'Fictional fridge','min_c':0,'max_c':5,'change_reason':'Synthetic initial limits'},headers=manager_hdr);assert r.status_code==201
+assert c.post(f'/api/areas/deli/checklist-proposals/{r.json["proposal_id"]}/submit',json={},headers=manager_hdr).status_code==200
+assert c.post(f'/api/areas/deli/checklist-proposals/{r.json["proposal_id"]}/decision',json={'decision':'approved','note':'Synthetic initial approval'},headers=hdr).status_code==201
 (p/'credentials.json').write_text(json.dumps(pw));os.chmod(p/'credentials.json',0o600)
 app.run(host='127.0.0.1',port=18765,debug=False,threaded=True,use_reloader=False)

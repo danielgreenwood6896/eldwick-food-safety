@@ -27,8 +27,11 @@ def test_central_multi_role_workflow_and_static_entry(tmp_path):
     assert manager.get('/api/areas/creamery/checklists/opening',headers=mh).status_code==403
     q={'id':'fictional-q','text':'Original fictional question','instructions':'','recurrence':'daily','active':True,'mandatory':True,'temperature':False,'note':False,'photo':False,'min':None,'max':None}
     created=manager.post('/api/areas/deli/checklists/opening',headers=mh,json={'base_version':0,'change':'First fictional version','questions':[q]})
-    assert created.status_code==201
-    v1=created.json['id']
+    assert created.status_code==202
+    assert manager.post('/api/areas/deli/checklist-proposals/'+created.json['id']+'/submit',headers=mh,json={}).status_code==200
+    approved=admin.post('/api/areas/deli/checklist-proposals/'+created.json['id']+'/decision',headers=ah,json={'decision':'approved','note':'Independent fictional review'})
+    assert approved.status_code==201
+    v1=approved.json['id']
     payload={'activity':'opening','checklist_version_id':v1,'data':{'answers':{'fictional-q':{'answer':'No'}}},'corrective_action':''}
     assert staff.post('/api/areas/deli/records',headers=sh,json=payload).status_code==400
     payload['corrective_action']='Fictional correction made'

@@ -1,6 +1,9 @@
 """Job 3E synthetic security and historical-integrity tests."""
 import json, sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from threading import Barrier
+import pytest
 from server.tests.test_backend import ctx, headers, password, question, approve_draft, create_equipment, create_checklist
 
 AREA='bistro-foh'; BASE=f'/api/areas/{AREA}'
@@ -32,6 +35,7 @@ def test_equipment_independent_approval_history_and_bypass(ctx):
     before=read(6);assert before.status_code==201 and before.json['passed'] is False
     r=c.post(f'{BASE}/equipment/{eid}/edit',headers=headers(m),json={'max_c':7,'change_reason':'Fictional review'});assert r.status_code==202
     pid=r.json['proposal_id']; assert c.get(BASE+'/equipment',headers=headers(m)).json[0]['max_c']==5
+    pending=read(6);assert pending.status_code==201 and pending.json['passed'] is False
     assert decision(c,pid,m2).status_code==409 # draft cannot be approved
     assert submit(c,pid,m).status_code==200
     for token in [m,staff,eho]:assert decision(c,pid,token).status_code==403
@@ -75,9 +79,9 @@ def test_task_limits_active_unchanged_completion_snapshot_and_stale(ctx):
     r=c.post(BASE+'/tasks',headers=headers(m),json=payload);assert r.status_code==201;r=r.json;tid=r['id'];pid=r['proposal_id']
     assert c.get(BASE+'/tasks',headers=headers(m)).json[0]['active'] is False
     approve_draft(c,AREA,pid,m,a)
-    completed=c.post(f'{BASE}/tasks/{tid}/complete',headers=headers(staff),json={'passed':True,'temperature_c':76});assert completed.status_code==201
     draft=c.post(f'{BASE}/tasks/{tid}/edit',headers=headers(m),json={'min_c':80,'change_reason':'Fictional control update'});assert draft.status_code==202
     pid=draft.json['proposal_id'];assert c.get(BASE+'/tasks',headers=headers(m)).json[0]['min_c']==75
+    completed=c.post(f'{BASE}/tasks/{tid}/complete',headers=headers(staff),json={'passed':True,'temperature_c':76});assert completed.status_code==201 and completed.json['passed'] is True
     assert submit(c,pid,m).status_code==200 and decision(c,pid,a).status_code==201
     assert c.get(BASE+'/tasks',headers=headers(m)).json[0]['min_c']==80
     saved=json.loads(rows(ctx,'SELECT data FROM records WHERE id=?',(completed.json['id'],))[0]['data'])
@@ -112,3 +116,163 @@ def test_initial_controlled_placeholder_cannot_be_activated_directly(ctx):
     approve_draft(c,AREA,pid,m,a);approve_draft(c,AREA,tp,m,a)
     assert next(x for x in c.get(BASE+'/equipment',headers=headers(m)).json if x['id']==eid)['active']==1
     assert next(x for x in c.get(BASE+'/tasks',headers=headers(m)).json if x['id']==tid)['active'] is True
+
+@pytest.mark.parametrize('change',('deactivate','delete','demote','reduce_frequency'))
+def test_existing_mandatory_question_changes_require_independent_approval(ctx,change):
+    c=ctx['client'];m=ctx['tokens']['manager'];a=ctx['admin'];staff=ctx['tokens']['staff']
+    required={'id':'required-control','text':'Fictional mandatory safety check','instructions':'','recurrence':'daily','active':True,'mandatory':True,'temperature':False,'note':False,'photo':False,'min':None,'max':None}
+    optional={**required,'id':'optional-control','text':'Fictional optional note','mandatory':False}
+    first=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':0,'change':'Fictional initial version','questions':[required,optional]})
+    assert first.status_code==202
+    version=approve_draft(c,AREA,first.json['id'],m,a)['id']
+    prior=c.post(BASE+'/records',headers=headers(staff),json={'activity':'opening','checklist_version_id':version,'data':{'answers':{'required-control':{'answer':'Yes'}}}})
+    assert prior.status_code==201
+
+    changed=[dict(required),dict(optional)]
+    if change=='deactivate': changed[0]['active']=False
+    elif change=='delete': changed.pop(0)
+    elif change=='demote': changed[0]['mandatory']=False
+    else: changed[0]['recurrence']='monthly'
+    draft=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':1,'change':'Fictional safety-control revision','questions':changed})
+    assert draft.status_code==202
+    proposal=draft.json['id']
+    assert c.get(BASE+'/checklists/opening',headers=headers(m)).json[0]['id']==version
+    while_pending=c.post(BASE+'/records',headers=headers(staff),json={'activity':'opening','checklist_version_id':version,'data':{'answers':{'required-control':{'answer':'Yes'}}}})
+    assert while_pending.status_code==201
+    assert submit(c,proposal,m).status_code==200
+    assert decision(c,proposal,m).status_code==403
+    assert decision(c,proposal,a).status_code==201
+    latest=c.get(BASE+'/checklists/opening',headers=headers(m)).json[0]
+    assert latest['version']==2 and latest['questions']==changed
+    saved=rows(ctx,'SELECT checklist_version_id FROM records WHERE id IN (?,?)',(prior.json['id'],while_pending.json['id']))
+    assert [r['checklist_version_id'] for r in saved]==[version,version]
+
+def test_new_mandatory_question_requires_approval_but_optional_addition_does_not(ctx):
+    c=ctx['client'];m=ctx['tokens']['manager'];a=ctx['admin']
+    optional={'id':'optional-control','text':'Fictional optional question','instructions':'','recurrence':'daily','active':True,'mandatory':False,'temperature':False,'note':False,'photo':False,'min':None,'max':None}
+    first=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':0,'change':'Fictional optional baseline','questions':[optional]})
+    assert first.status_code==201 and first.json['version']==1
+
+    second_optional={**optional,'id':'optional-control-two','text':'Fictional second optional question'}
+    added_optional=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':1,'change':'Fictional optional addition','questions':[optional,second_optional]})
+    assert added_optional.status_code==201 and added_optional.json['version']==2
+
+    mandatory={**optional,'id':'mandatory-control','text':'Fictional mandatory control','mandatory':True}
+    draft=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':2,'change':'Fictional mandatory addition','questions':[optional,second_optional,mandatory]})
+    assert draft.status_code==202
+    assert c.get(BASE+'/checklists/opening',headers=headers(m)).json[0]['version']==2
+    assert submit(c,draft.json['id'],m).status_code==200
+    assert decision(c,draft.json['id'],m).status_code==403
+    assert decision(c,draft.json['id'],a).status_code==201
+    latest=c.get(BASE+'/checklists/opening',headers=headers(m)).json[0]
+    assert latest['version']==3 and latest['questions']==[optional,second_optional,mandatory]
+
+def test_ordinary_optional_checklist_edits_remain_direct(ctx):
+    c=ctx['client'];m=ctx['tokens']['manager']
+    optional={'id':'optional-control','text':'Fictional optional question','instructions':'','recurrence':'daily','active':True,'mandatory':False,'temperature':False,'note':False,'photo':False,'min':None,'max':None}
+    first=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':0,'change':'Fictional initial version','questions':[optional]})
+    assert first.status_code==201
+    optional['text']='Fictional revised optional question'
+    edited=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':1,'change':'Fictional ordinary edit','questions':[optional]})
+    assert edited.status_code==201 and edited.json['version']==2
+
+@pytest.mark.parametrize(('kind','field','initial','updated'),[
+    ('equipment','min_c',0,1),('equipment','max_c',5,4),
+    ('task','min_c',70,71),('task','max_c',90,89),
+    ('checklist','min',0,1),('checklist','max',5,4),
+])
+def test_every_temperature_threshold_edit_requires_approval(ctx,kind,field,initial,updated):
+    c=ctx['client'];m=ctx['tokens']['manager'];a=ctx['admin']
+    if kind=='equipment':
+        created=create_equipment(c,AREA,m,a,{'name':'Fictional threshold fridge','min_c':0,'max_c':5})
+        ident=created.json['id'];path=f'{BASE}/equipment/{ident}/edit'
+        original=c.get(BASE+'/equipment',headers=headers(m)).json[0][field]
+        assert c.post(path,headers=headers(m),json={field:updated}).status_code==400
+        assert c.post(path,headers=headers(ctx['tokens']['staff']),json={field:updated,'change_reason':'Fictional unauthorized bypass'}).status_code==403
+        proposal=c.post(path,headers=headers(m),json={field:updated,'change_reason':'Fictional threshold review'})
+        active=lambda:c.get(BASE+'/equipment',headers=headers(m)).json[0][field]
+        read=lambda value:c.post(BASE+'/records',headers=headers(ctx['tokens']['staff']),json={'activity':'temperature','data':{'equipment_id':ident,'temperature_c':value},'corrective_action':'Fictional corrective action'})
+    elif kind=='task':
+        created=c.post(BASE+'/tasks',headers=headers(m),json={'title':'Fictional threshold task','category':'temperature','requires_temperature':True,'min_c':70,'max_c':90,'change_reason':'Fictional initial threshold'})
+        assert created.status_code==201
+        ident=created.json['id'];approve_draft(c,AREA,created.json['proposal_id'],m,a)
+        original=c.get(BASE+'/tasks',headers=headers(m)).json[0][field]
+        path=f'{BASE}/tasks/{ident}/edit'
+        assert c.post(path,headers=headers(m),json={field:updated}).status_code==400
+        assert c.post(path,headers=headers(ctx['tokens']['staff']),json={field:updated,'change_reason':'Fictional unauthorized bypass'}).status_code==403
+        proposal=c.post(f'{BASE}/tasks/{ident}/edit',headers=headers(m),json={field:updated,'change_reason':'Fictional threshold review'})
+        active=lambda:c.get(BASE+'/tasks',headers=headers(m)).json[0][field]
+        complete=lambda task_id,value:c.post(f'{BASE}/tasks/{task_id}/complete',headers=headers(ctx['tokens']['staff']),json={'passed':True,'temperature_c':value,'corrective_action':'Fictional corrective action'})
+    else:
+        question_data=question('Fictional threshold question')
+        question_data[field]=initial
+        created=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':0,'change':'Fictional initial threshold','questions':[question_data]})
+        assert created.status_code==202
+        version=approve_draft(c,AREA,created.json['id'],m,a)
+        original=c.get(BASE+'/checklists/opening',headers=headers(m)).json[0]['questions'][0][field]
+        question_data[field]=updated
+        proposal=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':1,'change':'Fictional threshold review','questions':[question_data]})
+        active=lambda:c.get(BASE+'/checklists/opening',headers=headers(m)).json[0]['questions'][0][field]
+        read=lambda version_id:c.post(BASE+'/records',headers=headers(ctx['tokens']['staff']),json={'activity':'opening','checklist_version_id':version_id,'data':{'answers':{'q1':{'answer':'Yes','temperature_c':initial,'note':'Fictional measurement'}}},'corrective_action':'Fictional corrective action'})
+    assert proposal.status_code==202
+    proposal_id=proposal.json['id'] if kind=='checklist' else proposal.json['proposal_id']
+    assert original==initial and active()==initial
+    if kind=='equipment': assert read(initial).json['passed'] is True
+    elif kind=='task': assert complete(ident,initial).json['passed'] is True
+    else:
+        during=read(version['id'])
+        assert during.status_code==201 and during.json['passed'] is True
+    assert submit(c,proposal_id,m).status_code==200
+    assert decision(c,proposal_id,a).status_code==201
+    assert active()==updated
+    if kind=='equipment': assert read(initial).json['passed'] is False
+    elif kind=='task':
+        new_min=updated if field=='min_c' else 70
+        new_max=updated if field=='max_c' else 90
+        recreated=c.post(BASE+'/tasks',headers=headers(m),json={'title':'Fictional approved threshold task','category':'temperature','requires_temperature':True,'min_c':new_min,'max_c':new_max,'change_reason':'Fictional control setup'})
+        assert recreated.status_code==201
+        approve_draft(c,AREA,recreated.json['proposal_id'],m,a)
+        outside=complete(recreated.json['id'],initial)
+        assert outside.status_code==201 and outside.json['passed'] is False
+    else:
+        latest=c.get(BASE+'/checklists/opening',headers=headers(m)).json[0]
+        after=read(latest['id'])
+        assert after.status_code==201 and after.json['passed'] is False
+        history=rows(ctx,'SELECT checklist_version_id FROM records WHERE id=?',(during.json['id'],))
+        assert history==[{'checklist_version_id':version['id']}]
+
+def test_concurrent_approvals_activate_once_and_reject_superseded_configs(ctx):
+    c=ctx['client'];m=ctx['tokens']['manager'];a=ctx['admin']
+    reviewer_id,reviewer=second_manager(ctx)
+    assert grant(ctx,AREA,reviewer_id).status_code==204
+    equipment=create_equipment(c,AREA,m,a,{'name':'Fictional concurrent fridge','min_c':0,'max_c':5})
+    ident=equipment.json['id']
+
+    def draft(limit):
+        response=c.post(f'{BASE}/equipment/{ident}/edit',headers=headers(m),json={'max_c':limit,'change_reason':'Fictional concurrency check'})
+        assert response.status_code==202
+        assert submit(c,response.json['proposal_id'],m).status_code==200
+        return response.json['proposal_id']
+
+    def concurrent_decisions(proposal_id):
+        barrier=Barrier(2)
+        def decide(token):
+            client=ctx['app'].test_client()
+            barrier.wait(timeout=5)
+            return client.post(proposal_path(proposal_id)+'/decision',headers=headers(token),json={'decision':'approved','note':'Fictional concurrent review'})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(decide,(a,reviewer)))
+        return sorted(result.status_code for result in results)
+
+    first,stale=draft(6),draft(7)
+    assert c.get(BASE+'/equipment',headers=headers(m)).json[0]['max_c']==5
+    assert concurrent_decisions(first)==[201,409]
+    proposals={item['id']:item for item in c.get(BASE+'/checklist-proposals',headers=headers(m)).json}
+    assert proposals[first]['status']=='approved' and proposals[stale]['status']=='superseded'
+    assert c.get(BASE+'/equipment',headers=headers(m)).json[0]['max_c']==6
+    assert decision(c,first,a).status_code==409
+
+    duplicate=draft(8)
+    assert concurrent_decisions(duplicate)==[201,409]
+    assert rows(ctx,'SELECT proposal_id FROM checklist_decisions WHERE proposal_id=?',(duplicate,))==[{'proposal_id':duplicate}]
+    assert rows(ctx,'SELECT id FROM configuration_versions WHERE entity_id=?',(ident,)) and len(rows(ctx,'SELECT id FROM configuration_versions WHERE entity_id=?',(ident,)))==3

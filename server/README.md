@@ -15,7 +15,7 @@ This directory contains the separate Flask / SQLite development API and serves t
 
 An additive restart-safe upgrade in `migration3c.py` preserves existing rows. Back up a copy and test the upgrade/restore before touching any real database. User/area edits revoke sessions. New development accounts receive a random unusable initial secret and must be activated with a single-use reset token. The token is shown to an authorised operator for **manual secure delivery only**.
 
-Equipment has editable categories and limits, with snapshots in new readings. Existing readings pre-dating Job 3C do not gain retroactive limit snapshots. Tasks support UK wall-time deadlines, recurrence, assignments, closures and append-only completion records. Missing/ambiguous 01:xx deadlines on UK clock-change days are flagged `TIME_UNAVAILABLE`; they are never guessed. Monthly and yearly dates that do not occur in a month are skipped. A task marked complete records completion, not automatic approval of a failed result. Generic task completion is distinct from legacy opening/closing checklist submission. Safety-critical checklist changes do not yet have an additional approval workflow.
+Equipment has editable categories and limits, with snapshots in new readings. Existing readings pre-dating Job 3C do not gain retroactive limit snapshots. Tasks support UK wall-time deadlines, recurrence, assignments, closures and append-only completion records. Missing/ambiguous 01:xx deadlines on UK clock-change days are flagged `TIME_UNAVAILABLE`; they are never guessed. Monthly and yearly dates that do not occur in a month are skipped. A task marked complete records completion, not automatic approval of a failed result. Generic task completion is distinct from legacy opening/closing checklist submission. Job 3E adds independent approval for configured controlled changes; see below.
 
 The scheduler is **not installed or deployed**. `FOOD_HUB_DB=/private/path.sqlite3 python -m server.job3c_runner` runs one current-time tick, captures overdue messages into the development outbox, and generates an immutable four-area snapshot after the configured report time. An external private supervisor must run it periodically. It does not catch up an earlier missed day after downtime. Only due mandatory opening/afternoon tasks and due opening checklists are alerted; closed days are suppressed. Changing definitions before report generation is not reconstructed retrospectively, and unresolved incident state is not tracked.
 
@@ -60,14 +60,36 @@ rewritten. Incidents cannot currently be edited, reassigned, reopened after
 closure, or linked to multiple food/equipment items through the UI. Responsible
 manager can be supplied by the API but is not yet selectable in the UI.
 
-Checklist changes involving a question with a temperature, limits, or the
-explicit `safety_critical` marker now produce an immutable proposal. Another
-active authorised manager or owner must approve it; the original proposer
-cannot decide it. Rejected changes never publish, and stale proposals must be
-recreated. This approval does **not** cover safety limits in equipment or task
-configurations, nor controls the manager fails to mark. Therefore this is not
-a complete safety approval process and the system must not be used for real
-safety management.
+## Job 3E independent approval for controlled changes
+
+Checklist changes produce a proposal when a changed question has a temperature,
+limit, or explicit `safety_critical` marker; when an existing mandatory question
+is changed or removed; or when a question is added or changed from optional to
+mandatory. Ordinary optional-question additions and edits remain direct
+versioned publications. This applies to the first checklist version too when it
+contains a mandatory or otherwise marked control.
+
+Equipment creation with temperature limits is held inactive until approval.
+Changing an equipment minimum or maximum always creates a proposal; changing
+the active state or monitoring frequency also requires a proposal when limits
+are configured. Task creation with `safety_critical`, temperature-required, or
+temperature-limit settings is held inactive until approval. Changes to a task
+with such a setting (before or after the edit) require a proposal for changes
+to its temperature settings, critical marker, instructions, note/photo
+requirements, active/mandatory state, recurrence, or deadline. Ordinary
+optional checklist edits and unrelated task/equipment metadata changes are not
+automatically treated as safety-critical.
+
+Proposed changes do not become effective until submitted and approved by an
+independent authorised reviewer: an owner or an active manager granted
+authority for that area. The proposer cannot decide their own proposal.
+Rejections do not publish; stale proposals cannot be applied and must be
+recreated. Records continue to reference the configuration/version used when
+they were made. Synthetic backend tests cover these flows, threshold boundaries,
+permissions, stale proposals, concurrent decisions and historical snapshots.
+These controls depend on the configured markers and fields; unmarked controls
+and unrelated metadata are not automatically reviewed. This remains a
+development system and is not approved for real safety management.
 
 ### Private background worker
 

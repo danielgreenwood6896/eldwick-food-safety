@@ -47,7 +47,13 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   await fill('textbox','Question','Synthetic revised temperature check');await click('checkbox','Require temperature');
   await fill('spinbutton','Minimum °C (optional)','0');await fill('spinbutton','Maximum °C (optional)','5');
   await fill('textbox','Describe this change','Synthetic version two');await click('button','Publish new version');
-  await wait(()=>!document.querySelector('#editor-form')&&document.body.innerText.includes('Version 2'));
+  await wait(()=>!document.querySelector('#editor-form')&&document.body.innerText.includes('Draft saved'));
+  await nav('Approvals');await wait(()=>document.body.innerText.includes('DRAFT'));
+  await click('button','Submit for approval');await wait(()=>document.body.innerText.includes('PENDING'));
+  await signOut();await signIn('reviewer');await deli();await nav('Approvals');
+  await wait(()=>document.querySelectorAll('[data-action=proposal-decision][data-decision=approved]').length===1);
+  await page.evaluate(()=>{window.prompt=()=> 'Synthetic independent approval';});
+  await click('button','Approve');await wait(()=>document.body.innerText.includes('APPROVED'));
   await signOut();await signIn('staff');await deli();await click('button','Complete opening checks');
   await wait(()=>!!document.querySelector('#complete-form'));await chooseResult('Yes');
   await fill('spinbutton','Temperature °C · required (acceptable 0 to 5)','8');
