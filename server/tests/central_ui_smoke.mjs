@@ -2,6 +2,19 @@
 // produced by central_ui_fixture.py; this file does not launch a browser.
 import assert from 'node:assert/strict';
 
+export async function assertPublishedChecklistHistory(page) {
+  const versions=await page.evaluate(()=>{
+    const cards=[...document.querySelectorAll('#view section.card')];
+    const summaries=title=>{
+      const card=cards.find(item=>item.querySelector('h2')?.textContent.trim()===title);
+      return card?[...card.querySelectorAll('details > summary')].map(item=>item.textContent.trim()):null;
+    };
+    return {opening:summaries('Opening checklist'),closing:summaries('Closing checklist')};
+  });
+  assert.ok(versions.opening?.length>=2&&versions.opening.every(text=>/^Version \d+\b/.test(text)),'Expected published opening versions and their history');
+  assert.ok(versions.closing?.length>=1&&versions.closing.every(text=>/^Version \d+\b/.test(text)),'Expected a published closing checklist version');
+}
+
 export async function runCentralUiSmoke({page, passwords, url}) {
   async function node(role,name) {
     const matches=(await page.snapshot()).nodes.filter(n=>n.role===role && n.name===name && !n.disabled);
@@ -18,6 +31,19 @@ export async function runCentralUiSmoke({page, passwords, url}) {
     await page.typeText(value);await page.cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA'});
   }
   async function wait(fn){await page.waitFor(fn,null,{timeoutMs:10000});}
+  async function checkInvalidFieldAtViewport(width,height){
+    await page.cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<=600});
+    const result=await page.evaluate(async()=>{
+      const field=document.querySelector('#task-form [name=deadline]'),form=document.querySelector('#task-form'),nav=document.querySelector('#nav');
+      field.setCustomValidity('Synthetic layout check');form.requestSubmit();
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const bounds=field.closest('label').getBoundingClientRect(),navBounds=nav.getBoundingClientRect();
+      const obstruction=getComputedStyle(nav).position==='sticky'&&navBounds.bottom>0?navBounds.bottom:0;
+      field.setCustomValidity('');
+      return {top:bounds.top,bottom:bounds.bottom,obstruction,height:innerHeight};
+    });
+    assert.ok(result.top>=result.obstruction&&result.bottom<=result.height,`Invalid deadline field must remain visible at ${width}px`);
+  }
   async function signIn(role){
     await wait(()=>!!document.querySelector('#login-form'));
     await fill('textbox','Email',role+'@example.test');await fill('textbox','Password',passwords[role]);
@@ -36,7 +62,16 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   await wait(()=>document.querySelector('#message')?.textContent.includes('Corrective action is required'));
   await fill('textbox','Corrective action · required for a failed check or out-of-range temperature','Synthetic action one');await submitDone();
   await click('button','Complete closing checks');await wait(()=>!!document.querySelector('#complete-form'));await chooseResult('Yes');await submitDone();
-  await signOut();await signIn('manager');await deli();await nav('Report');
+  await signOut();await signIn('manager');await deli();await nav('Tasks');await wait(()=>!!document.querySelector('#task-form'));
+  assert.equal(await page.evaluate(()=>document.querySelector('#task-form [name=deadline]').required),false);
+  for(const [width,height] of [[1280,900],[768,900],[390,844]])await checkInvalidFieldAtViewport(width,height);
+  await page.cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+  await fill('textbox','Task title','Synthetic undated task');await click('button','Create task');
+  await wait(()=>document.body.innerText.includes('Synthetic undated task')&&document.body.innerText.includes('not set'));
+  await click('button','Edit');await wait(()=>!!document.querySelector('#task-form'));
+  await fill('textbox','Task title','Synthetic renamed undated task');await click('button','Save task');
+  await wait(()=>document.body.innerText.includes('Synthetic renamed undated task')&&document.body.innerText.includes('not set'));
+  await nav('Report');
   await wait(()=>document.body.innerText.includes('Synthetic action one'));
   assert.ok((await page.evaluate(()=>document.body.innerText)).includes('Synthetic staff'));
   await nav('Checklists');await wait(()=>!!document.querySelector('[data-action=edit-checklist]'));
@@ -61,7 +96,7 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   await signOut();await signIn('eho');
   assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('[data-action=select-area]')].map(x=>x.dataset.area)),['deli']);
   await deli();assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-action=complete]').length),0);
-  await nav('Checklists');await wait(()=>document.body.innerText.includes('Published versions'));
+  await nav('Checklists');await wait(()=>document.querySelectorAll('#view details > summary').length>=3);await assertPublishedChecklistHistory(page);
   assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-action=edit-checklist]').length),0);
   await nav('Report');await wait(()=>document.body.innerText.includes('Synthetic action two'));
   const text=await page.evaluate(()=>document.body.innerText);

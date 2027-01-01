@@ -92,6 +92,53 @@ def test_task_limits_active_unchanged_completion_snapshot_and_stale(ctx):
     assert submit(c,draft,m).status_code==409
     proposal=next(x for x in c.get(BASE+'/checklist-proposals',headers=headers(m)).json if x['id']==draft);assert proposal['status']=='superseded'
 
+def test_optional_task_deadlines_preserve_edits_and_safety_approval(ctx):
+    c=ctx['client'];m=ctx['tokens']['manager'];a=ctx['admin']
+    created=c.post(BASE+'/tasks',headers=headers(m),json={'title':'Fictional undated task'})
+    assert created.status_code==201
+    ident=created.json['id']
+    assert next(t for t in c.get(BASE+'/tasks',headers=headers(m)).json if t['id']==ident)['deadline'] is None
+    path=f'{BASE}/tasks/{ident}/edit'
+    assert c.post(path,headers=headers(m),json={'title':'Fictional renamed undated task'}).status_code==204
+    task=next(t for t in c.get(BASE+'/tasks',headers=headers(m)).json if t['id']==ident)
+    assert task['title']=='Fictional renamed undated task' and task['deadline'] is None
+    assert c.post(path,headers=headers(m),json={'deadline':''}).status_code==400
+    assert c.post(path,headers=headers(m),json={'deadline':'09:15'}).status_code==204
+    assert c.post(path,headers=headers(m),json={'title':'Fictional dated task edit'}).status_code==204
+    task=next(t for t in c.get(BASE+'/tasks',headers=headers(m)).json if t['id']==ident)
+    assert task['title']=='Fictional dated task edit' and task['deadline']=='09:15'
+    assert c.post(path,headers=headers(m),json={'deadline':None}).status_code==204
+    assert next(t for t in c.get(BASE+'/tasks',headers=headers(m)).json if t['id']==ident)['deadline'] is None
+
+    critical=c.post(BASE+'/tasks',headers=headers(m),json={'title':'Fictional safety-critical task','safety_critical':True,'change_reason':'Fictional initial control'})
+    assert critical.status_code==201
+    critical_id=critical.json['id'];critical_path=f'{BASE}/tasks/{critical_id}/edit'
+    approve_draft(c,AREA,critical.json['proposal_id'],m,a)
+    assert c.post(critical_path,headers=headers(m),json={'title':'Fictional renamed safety task'}).status_code==204
+    assert next(t for t in c.get(BASE+'/tasks',headers=headers(m)).json if t['id']==critical_id)['deadline'] is None
+    assert c.post(critical_path,headers=headers(m),json={'deadline':'10:00'}).status_code==400
+    addition=c.post(critical_path,headers=headers(m),json={'deadline':'10:00','change_reason':'Fictional deadline addition'})
+    assert addition.status_code==202
+    assert next(t for t in c.get(BASE+'/tasks',headers=headers(m)).json if t['id']==critical_id)['deadline'] is None
+    approve_draft(c,AREA,addition.json['proposal_id'],m,a)
+    assert c.post(critical_path,headers=headers(m),json={'title':'Fictional renamed dated safety task'}).status_code==204
+    assert next(t for t in c.get(BASE+'/tasks',headers=headers(m)).json if t['id']==critical_id)['deadline']=='10:00'
+    assert c.post(critical_path,headers=headers(m),json={'deadline':'10:30'}).status_code==400
+    change=c.post(critical_path,headers=headers(m),json={'deadline':'10:30','change_reason':'Fictional deadline change'})
+    assert change.status_code==202
+    approve_draft(c,AREA,change.json['proposal_id'],m,a)
+    assert c.post(critical_path,headers=headers(m),json={'deadline':None}).status_code==400
+    removal=c.post(critical_path,headers=headers(m),json={'deadline':None,'change_reason':'Fictional deadline removal'})
+    assert removal.status_code==202
+    approve_draft(c,AREA,removal.json['proposal_id'],m,a)
+    assert next(t for t in c.get(BASE+'/tasks',headers=headers(m)).json if t['id']==critical_id)['deadline'] is None
+    assert c.post(critical_path,headers=headers(m),json={'min_c':70}).status_code==400
+    threshold=c.post(critical_path,headers=headers(m),json={'min_c':70,'change_reason':'Fictional safety threshold'})
+    assert threshold.status_code==202
+    approve_draft(c,AREA,threshold.json['proposal_id'],m,a)
+    task=next(t for t in c.get(BASE+'/tasks',headers=headers(m)).json if t['id']==critical_id)
+    assert task['safety_critical'] is True and task['min_c']==70
+
 def test_checklist_rejection_revised_version_and_history(ctx):
     c=ctx['client'];a=ctx['admin'];m=ctx['tokens']['manager'];staff=ctx['tokens']['staff']
     v=create_checklist(c,m,a); oldid=v['id']; qs=question('Fictional check updated');qs['max']=8
