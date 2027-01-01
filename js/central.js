@@ -2,7 +2,7 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const names = {'bistro-foh':'Bistro Front of House','bistro-boh':'Bistro Back of House','deli':'The Deli','creamery':'Eldwick Creamery'};
-const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,formVersion:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[]};
+const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,formVersion:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[],weeklyPeriodStart:'',fourWeeklyPeriodStart:''};
 const label = id => names[id] || id;
 const isManager = () => S.user && ['admin','manager'].includes(S.user.role);
 const canWrite = () => S.user && ['admin','manager','staff'].includes(S.user.role);
@@ -27,10 +27,10 @@ async function api(path, method='GET', payload) {
 function chrome() {
   if(!S.user){$('#account').innerHTML='';$('#nav').hidden=true;$('#nav').innerHTML='';return;}
   $('#account').innerHTML=`<div><b>${e(S.user.display_name)}</b><small> · ${e(S.user.role.toUpperCase())}</small></div><label>Area<select id="area-select" aria-label="Operational area"><option value="">Select an area</option>${S.user.areas.map(a=>`<option value="${e(a)}" ${a===S.area?'selected':''}>${e(label(a))}</option>`).join('')}</select></label><button class="btn small" data-action="logout">Log out</button>`;
-  const links=[['today',"Today's Diary"],['records','Records & Reports'],...(isManager()?[['admin','Administration']]:[])];
+  const links=[['today',"Today's Diary"],['records','Records & Reports'],...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer?[['four-weekly-reviews','Four-week review']]:[])];
   $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${(S.screen===id||id==='records'&&S.screen==='report')?'on':''}">${name}</a>`).join('');
 }
-function loginView() { $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p><details><summary>Set or reset your password</summary><p>Use the single-use token issued by an authorised administrator.</p><form id="reset-password-form"><label class="field"><span>Reset token</span><input name="token" type="password" autocomplete="off" required></label><label class="field"><span>New password (at least 12 characters)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button class="btn" type="submit">Set password</button></form></details></section>`; }
+function loginView() { $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="text" inputmode="email" placeholder="Email or practice username" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p><details><summary>Set or reset your password</summary><p>Use the single-use token issued by an authorised administrator.</p><form id="reset-password-form"><label class="field"><span>Reset token</span><input name="token" type="password" autocomplete="off" required></label><label class="field"><span>New password (at least 12 characters)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button class="btn" type="submit">Set password</button></form></details></section>`; }
 function areasView(){return `<section class="intro"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Choose your area</h1><p>Only areas authorised to your account are listed.</p></section><div class="site-grid">${S.user.areas.map(a=>`<button class="site-card" data-action="select-area" data-area="${e(a)}"><strong>${e(label(a))}</strong><span>Open area →</span></button>`).join('')||'<p>No areas are assigned to this account.</p>'}</div>`;}
 function heading(title,detail='') {return `${adminBackLink()}<div class="area-heading"><div><p class="eyebrow">${e(label(S.area))}</p><h1>${e(title)}</h1>${detail?`<p>${e(detail)}</p>`:''}</div></div>`;}
 async function recordsFor(area,from,to) {
@@ -51,12 +51,12 @@ async function legacyTodayView(area) {
   return `${heading('Today',`UK date: ${today}`)}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div><section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">UK deadlines and completion status. A closed area cannot accept task completions.</p>${tasks.length?tasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK ${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete task</button>`:''}</article>`).join(''):'<p>No tasks due today.</p>'}</section>`;
 }
 const adminScreens=[
-  ['checklists','Safe methods & checklists'],['incidents','Incidents'],['approvals','Safety approvals'],
+  ['checklists','Safe methods & checklists'],['incidents','Incidents'],['weekly-reviews','Weekly reviews'],['approvals','Safety approvals'],
   ['staff','Staff'],['equipment','Equipment'],['tasks','Tasks'],['schedule','Schedules'],
   ['notifications','Notifications'],['daily-reports','Daily reports'],['audit','Audit'],
 ];
 function administrationView(){
-  const links=adminScreens.filter(([id])=>id!=='approvals'||isManager()).concat(S.user.role==='admin'?[['settings','Settings']]:[]);
+  const links=adminScreens.filter(([id])=>id!=='approvals'||isManager()).concat(S.user.role==='admin'?[['overall-officers','Overall review officers'],['settings','Settings']]:[]);
   return `${heading('Administration','Configuration and management controls for authorised managers and owners.')}<section class="card"><div class="admin-links">${links.map(([id,title])=>`<a class="admin-link" href="#${id}" data-screen="${id}"><strong>${e(title)}</strong><span>Open →</span></a>`).join('')}</div></section>`;
 }
 function adminBackLink(){
@@ -206,8 +206,8 @@ async function todayView(area) {
   const checkStatus=kind=>{const record=records.filter(r=>r.activity===kind).sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at))[0];return record?(record.passed?'Completed':'Problem recorded'):'Not completed';};
   const readingStatus=units.map(item=>{const needed=diaryFrequencyCount(item.monitoring_frequency),count=records.filter(r=>r.activity==='temperature'&&r.equipment_id===item.id).length;return `${item.name}: ${needed===null?`${count} recorded · frequency needs review`:`${count}/${needed} readings`}`;});
   const taskStatus=dueTasks.length?dueTasks.map(task=>`${task.title}: ${task.status==='COMPLETE'?'Completed':task.status.toLowerCase()}`):['No other checks due'];
-  const completionHtml=`<section class="card diary-completion"><h2>Completion status</h2><ul><li>Opening: ${e(checkStatus('opening'))}</li>${readingStatus.map(item=>`<li>${e(item)}</li>`).join('')}<li>Other checks: ${e(taskStatus.join('; '))}</li><li>Closing: ${e(checkStatus('closing'))}</li><li>Manager review: ${signoff?e(signoff.data.review_outcome==='satisfactory'?'Signed off · satisfactory':'Signed off · outstanding matters'):'Pending'}</li></ul></section>`;
-  const signoffHtml=signoff?`<section class="card diary-signoff"><h2>Manager review</h2><p class="${signoff.passed?'pass':'warn'}">${e(signoff.data.review_outcome==='satisfactory'?'Reviewed — satisfactory':'Reviewed — outstanding matters')}</p><p>Signed by ${e(signoff.display_name)} · ${e(ukTime(signoff.submitted_at))}</p>${signoff.data.outstanding_issues?`<p><b>Outstanding issues:</b> ${e(signoff.data.outstanding_issues)}</p>`:''}${signoff.data.system_blockers?.length?`<ul>${signoff.data.system_blockers.map(x=>`<li>${e(x)}</li>`).join('')}</ul>`:''}</section>`:isManager()?`<form id="diary-signoff-form" class="card diary-signoff"><h2>Manager review and sign-off</h2><p>Review all original entries, failures and follow-up. A satisfactory sign-off is blocked by missing required checks or unresolved matters.</p><label class="field"><span>Review outcome</span><select name="outcome" required><option value="">Choose review outcome</option><option value="satisfactory">Satisfactory — no outstanding matters</option><option value="outstanding">Reviewed — outstanding matter(s)</option></select></label><label class="field"><span>Outstanding issues / review note (required when outstanding)</span><textarea name="outstanding_issues" maxlength="2000"></textarea></label><button class="btn primary" type="submit">Sign off today’s diary</button></form>`:'<section class="card diary-signoff"><h2>Manager review</h2><p class="muted">A manager or owner must review and sign off this day.</p></section>';
+  const completionHtml=`<section class="card diary-completion"><h2>Completion status</h2><ul><li>Opening: ${e(checkStatus('opening'))}</li>${readingStatus.map(item=>`<li>${e(item)}</li>`).join('')}<li>Other checks: ${e(taskStatus.join('; '))}</li><li>Closing: ${e(checkStatus('closing'))}</li><li>Optional Deli manager note: ${signoff?e(signoff.data.review_outcome==='satisfactory'?'Recorded · satisfactory':'Recorded · outstanding matters'):'Not recorded; daily completion does not require it'}</li></ul></section>`;
+  const signoffHtml=signoff?`<section class="card diary-signoff"><h2>Optional daily manager note</h2><p class="${signoff.passed?'pass':'warn'}">${e(signoff.data.review_outcome==='satisfactory'?'Recorded — satisfactory':'Recorded — outstanding matters')}</p><p>Recorded by ${e(signoff.display_name)} · ${e(ukTime(signoff.submitted_at))}</p>${signoff.data.outstanding_issues?`<p><b>Outstanding issues:</b> ${e(signoff.data.outstanding_issues)}</p>`:''}${signoff.data.system_blockers?.length?`<ul>${signoff.data.system_blockers.map(x=>`<li>${e(x)}</li>`).join('')}</ul>`:''}</section>`:isManager()?`<form id="diary-signoff-form" class="card diary-signoff"><h2>Optional daily manager note</h2><p>This is not required for daily submission and does not replace the weekly review. A satisfactory note is blocked by missing required checks or unresolved matters.</p><label class="field"><span>Review outcome</span><select name="outcome" required><option value="">Choose review outcome</option><option value="satisfactory">Satisfactory — no outstanding matters</option><option value="outstanding">Reviewed — outstanding matter(s)</option></select></label><label class="field"><span>Outstanding issues / note (required when outstanding)</span><textarea name="outstanding_issues" maxlength="2000"></textarea></label><button class="btn primary" type="submit">Save optional daily note</button></form>`:'<section class="card diary-signoff"><h2>Optional daily manager note</h2><p class="muted">No manager signature is required for daily submission.</p></section>';
   return `${heading("Today's Diary",`The Deli · ${day} · Recorder: ${S.user.display_name}`)}
     <p class="notice">Confirm a check only after it has been physically completed. Required measurements cannot be replaced by a satisfactory confirmation.</p>
     ${completionHtml}
@@ -221,12 +221,20 @@ async function todayView(area) {
 }
 async function render(){
   const gen=++S.generation; chrome(); document.body.classList.toggle('deli-diary',Boolean(S.user&&S.area==='deli'&&S.screen==='today')); if(!S.user){loginView();return;}
+  if(S.screen==='four-weekly-reviews'&&S.user.overall_review_officer){
+    $('#view').innerHTML='<section class="card">Loading consolidated review…</section>';
+    try {const html=await fourWeeklyReviewView();if(gen===S.generation&&S.user)$('#view').innerHTML=html;}
+    catch(err){if(gen===S.generation&&S.user)$('#view').innerHTML=`<section class="card"><h1>Unable to load</h1><p class="bad-t">${e(err.message)}</p><button class="btn" data-action="refresh">Try again</button></section>`;message(err.message,true);}
+    return;
+  }
   if(!S.area||S.screen==='areas'){$('#view').innerHTML=areasView();return;}
   const area=S.area;$('#view').innerHTML='<section class="card">Loading central records…</section>';
   try {
     let html;
     if(S.screen==='today') html=await todayView(area);
     else if(S.screen==='admin'&&isManager()) html=administrationView();
+    else if(S.screen==='weekly-reviews'&&isManager()) html=await weeklyReviewView(area);
+    else if(S.screen==='overall-officers'&&S.user.role==='admin') html=await overallOfficersView();
     else if(S.screen==='checklists'&&isManager()) html=await checklistView(area);
     else if(S.screen==='complete') html=await completionView(area,S.formVersion);
     else if(S.screen==='record') html=await recordView(area);
@@ -394,6 +402,66 @@ async function dailyReportsView(area){
  const cards=areas.map(a=>`<section class="card"><h2>${e(label(a.area))}</h2><p>Opening: <strong>${e(a.categories.opening)}</strong> · Afternoon: <strong>${e(a.categories.afternoon)}</strong> · Closing: <strong>${e(a.categories.closing)}</strong></p><h3>Tasks</h3>${a.tasks.length?'<ul>'+a.tasks.map(t=>`<li>${e(t.title)} · ${e(t.status)} · ${e(t.deadline||'No deadline')}${t.late?' · late':''}</li>`).join('')+'</ul>':'<p>No scheduled tasks.</p>'}<h3>Temperature exceptions</h3>${a.temperature_exceptions.length?'<ul>'+a.temperature_exceptions.map(x=>`<li>${e(x.description.equipment_name_at_reading||'Equipment')} · ${e(x.description.temperature_c)} °C · limits ${e(x.description.limits_at_reading?.min_c??'—')} to ${e(x.description.limits_at_reading?.max_c??'—')} °C · ${e(x.corrective_action)}</li>`).join('')+'</ul>':'<p>No recorded exceptions.</p>'}<h3>Corrective actions</h3>${a.corrective_actions.length?'<ul>'+a.corrective_actions.map(x=>`<li>${e(x.activity)} · ${e(x.action)}</li>`).join('')+'</ul>':'<p>No recorded corrective actions.</p>'}<h3>Manager escalations</h3>${a.escalations.length?'<ul>'+a.escalations.map(x=>`<li>${e(x.kind)} · ${e(x.recipient)} · ${e(x.state)}</li>`).join('')+'</ul>':'<p>No captured escalations.</p>'}<h3>Incidents not closed</h3>${a.unresolved_incidents===null?'<p>Not tracked at generation.</p>':(a.unresolved_incidents||[]).length?'<ul>'+a.unresolved_incidents.map(x=>`<li>${e(x.category)} · ${e(x.status)} · ${e(x.description)}</li>`).join('')+'</ul>':'<p>None recorded.</p>'}</section>`).join('');
  return `${heading('Daily report',`Snapshot generated ${ukTime(report.generated_at)} · ${report.source_period}`)}<form id="daily-filter-form" class="card no-print"><label class="field"><span>Report date</span><select name="day">${reports.map(r=>opt(r.report_day,r.report_day,report.report_day)).join('')}</select></label>${S.user.role==='admin'?`<label class="field"><span>Report area</span><select name="area">${opt('all','All areas',selectedArea)}${report.areas.map(a=>opt(a.area,label(a.area),selectedArea)).join('')}</select></label>`:''}<div class="toolbar"><button class="btn" type="submit">Apply filters</button><button class="btn" type="button" data-action="print">Print / save as PDF</button></div></form><div class="card report-heading"><img src="/central-assets/eldwick-logo.webp" alt=""><div><h2>Eldwick Creamery · Food Safety Hub</h2><p>Daily management report · ${e(report.report_day)}</p></div></div><p>Fictional development data only. Historical snapshots are fixed at generation.</p><section class="card"><h2>Overall task summary</h2>${['COMPLETE','INCOMPLETE','OVERDUE','CLOSED','TIME_UNAVAILABLE'].map(status=>`${e(status)}: ${areas.flatMap(a=>a.tasks).filter(t=>t.status===status).length}`).join(' · ')} · LATE: ${areas.flatMap(a=>a.tasks).filter(t=>t.late).length}</section>${cards}<section class="card"><h2>Limitations</h2><ul>${report.limitations.map(x=>`<li>${e(x)}</li>`).join('')}</ul></section>`;
 }
+function completedWeekMonday(weeksAgo){
+  const date=new Date(`${ukToday()}T12:00:00Z`),weekday=(date.getUTCDay()+6)%7;
+  date.setUTCDate(date.getUTCDate()-weekday-weeksAgo*7);
+  return date.toISOString().slice(0,10);
+}
+function reviewStatusLabel(status){
+  return status==='reviewed_with_outstanding'?'Reviewed; outstanding work remains':'Reviewed';
+}
+function reviewActionsForm(actions,findings){
+  return `<section class="card"><h2>Management actions</h2><p>Outstanding actions are tracked separately from food-safety exceptions. Mark an existing action complete only after verifying it is complete.</p>${actions.length?`<ul>${actions.map(action=>`<li>${e(label(action.area_id)||'All areas')}: ${e(action.description)} · opened by ${e(action.actor_name)} · ${e(ukTime(action.created_at))}<label class="checkline"><input type="checkbox" name="completed_action_ids" value="${e(action.action_id)}"> Mark complete</label></li>`).join('')}</ul>`:'<p>No open management actions.</p>'}<label class="field"><span>New outstanding management actions (one per line)${findings.length?' *':''}</span><textarea name="outstanding_actions" maxlength="8000" ${findings.length?'required':''}></textarea></label>${findings.length?'<label class="checkline"><input type="checkbox" name="acknowledge_outstanding" required> I reviewed the incomplete or unresolved findings and recorded follow-up action(s).</label>':'<label class="checkline"><input type="checkbox" name="acknowledge_outstanding"> I reviewed the findings and outstanding work.</label>'}</section>`;
+}
+function areaReviewSummary(area){
+  const statuses=Object.entries(area.completion_summary).map(([category,counts])=>`<li><strong>${e(category)}</strong>: ${Object.entries(counts).map(([status,count])=>`${e(status)} ${e(count)}`).join(' · ')}</li>`).join('');
+  const incomplete=area.incomplete_checks.map(x=>`<li>${e(x.date)} · ${e(x.category)} · ${e(x.status)}${x.title?` · ${e(x.title)}`:''}</li>`).join('');
+  const exceptions=area.exceptions.map(x=>`<li>${e(x.activity)} · ${e(x.problem)} · ${e(x.display_name)} · ${e(ukTime(x.submitted_at))}<br>Action: ${e(x.corrective_action||'None recorded')} · follow-up ${e(x.follow_up_status)}</li>`).join('');
+  const temps=area.temperature_exceptions.map(x=>`<li>${e(x.equipment||'Equipment')} · ${e(x.temperature_c??'—')} °C · ${e(x.problem)} · ${e(ukTime(x.submitted_at))}</li>`).join('');
+  const incidents=area.unresolved_incidents.map(x=>`<li>${e(x.category)} · ${e(x.status)} · ${e(x.description)} · reported ${e(ukTime(x.reported_at))}</li>`).join('');
+  const changes=area.procedure_changes.map(x=>`<li>${e(x.source)} · ${e(x.entity)} · ${e(JSON.stringify(x.change))} · ${e(ukTime(x.created_at))}</li>`).join('');
+  return `<section class="card"><h2>${e(area.area_name)}</h2><h3>Completion by category</h3><ul>${statuses}</ul><h3>Outstanding checks</h3>${incomplete?`<ul>${incomplete}</ul>`:'<p>None identified.</p>'}<h3>Exceptions and corrective actions</h3>${exceptions?`<ul>${exceptions}</ul>`:'<p>No failed records in this period.</p>'}<h3>Equipment and temperature exceptions</h3>${temps?`<ul>${temps}</ul>`:'<p>None recorded.</p>'}<h3>Outstanding incidents</h3>${incidents?`<ul>${incidents}</ul>`:'<p>None currently unresolved.</p>'}<h3>Procedure changes</h3>${changes?`<ul>${changes}</ul>`:'<p>No recorded procedure changes in this period.</p>'}</section>`;
+}
+function reviewHistory(history){
+  return `<section class="card"><h2>Immutable review history</h2>${history.length?history.map(review=>`<article class="record-entry"><strong>${e(reviewStatusLabel(review.status))}</strong> · ${e(review.reviewer_name)} · ${e(ukTime(review.submitted_at))}<p>${e(review.comments)}</p>${review.summary?.outstanding_management_actions?.length?`<p>${review.summary.outstanding_management_actions.length} open management action(s) in this snapshot.</p>`:''}</article>`).join(''):'<p>No review has been recorded for this period.</p>'}</section>`;
+}
+async function weeklyReviewView(area){
+  if(!S.weeklyPeriodStart)S.weeklyPeriodStart=completedWeekMonday(1);
+  const url=`/areas/${encodeURIComponent(area)}/weekly-reviews?week_start=${encodeURIComponent(S.weeklyPeriodStart)}`;
+  const result=await api(url),summary=result.summary,actions=summary.outstanding_management_actions||[];
+  return `${heading('Weekly area review',`${label(area)} · completed UK week ${summary.period_start} to ${summary.period_end}`)}
+    <form id="weekly-period-form" class="card no-print">${ffield('week_start','Week starting Monday',S.weeklyPeriodStart,'date','required')}<button class="btn" type="submit">Load week</button></form>
+    ${areaReviewSummary(summary)}
+    <section class="card"><h2>Review findings</h2>${summary.findings.length?`<ul>${summary.findings.map(x=>`<li>${e(x.kind.replaceAll('_',' '))} · ${e(JSON.stringify(x))}</li>`).join('')}</ul>`:'<p>No incomplete checks, unresolved exceptions, or open incidents identified by the snapshot.</p>'}</section>
+    <form id="weekly-review-form" class="no-print"><section class="card"><h2>Manager review and sign-off</h2><p>Signing records that you reviewed this completed week; it does not mark missing or unresolved work satisfactory.</p><label class="field"><span>Reviewer comments *</span><textarea name="comments" required maxlength="4000"></textarea></label></section>
+      ${reviewActionsForm(actions,summary.findings)}
+      <button class="btn primary" type="submit">Save immutable weekly review</button></form>
+    ${reviewHistory(result.history)}`;
+}
+async function fourWeeklyReviewView(){
+  if(!S.fourWeeklyPeriodStart)S.fourWeeklyPeriodStart=completedWeekMonday(4);
+  const result=await api(`/four-weekly-reviews?period_start=${encodeURIComponent(S.fourWeeklyPeriodStart)}`);
+  const summary=result.summary,actions=summary.outstanding_management_actions||[];
+  const areas=summary.areas.map(areaReviewSummary).join('');
+  const overdue=summary.overdue_weekly_reviews.map(item=>`<li>${e(item.area_name)} · ${e(item.week_start)}–${e(item.week_end)} · ${e(item.status)}${item.reviewer_name?` · ${e(item.reviewer_name)} · ${e(ukTime(item.submitted_at))}`:''}</li>`).join('');
+  return `<div class="area-heading"><div><p class="eyebrow">ALL FOUR OPERATIONAL AREAS</p><h1>Four-weekly accountable-officer review</h1><p>${e(result.officer_name)} · completed UK weeks ${e(summary.period_start)} to ${e(summary.period_end)}</p></div></div>
+    <form id="four-weekly-period-form" class="card no-print">${ffield('period_start','First Monday of the four-week period',S.fourWeeklyPeriodStart,'date','required')}<button class="btn" type="submit">Load period</button></form>
+    <section class="card"><h2>Consolidated completion summary by area</h2>${summary.completion_by_area.map(area=>`<article class="record-entry"><strong>${e(area.area_name)}</strong><ul>${Object.entries(area.completion_summary).map(([category,counts])=>`<li>${e(category)}: ${Object.entries(counts).map(([status,count])=>`${e(status)} ${e(count)}`).join(' · ')}</li>`).join('')}</ul></article>`).join('')}</section>
+    ${areas}
+    <section class="card"><h2>Overdue weekly reviews</h2>${overdue?`<ul>${overdue}</ul>`:'<p>All weekly reviews in this period are recorded.</p>'}</section>
+    <section class="card"><h2>Consolidated findings</h2>${summary.findings.length?`<ul>${summary.findings.map(x=>`<li>${e(x.kind.replaceAll('_',' '))} · ${e(JSON.stringify(x))}</li>`).join('')}</ul>`:'<p>No incomplete or unresolved work was identified by the snapshot.</p>'}</section>
+    <form id="four-weekly-review-form" class="no-print"><section class="card"><h2>Overall review and sign-off</h2><p>Only explicitly authorized Daniel or Laura accounts can submit. This records that the review was completed; it never converts outstanding work into a satisfactory result.</p><label class="field"><span>Reviewer comments *</span><textarea name="comments" required maxlength="4000"></textarea></label></section>
+      ${reviewActionsForm(actions,summary.findings)}
+      <button class="btn primary" type="submit">Save immutable four-week review</button></form>
+    ${reviewHistory(result.history)}`;
+}
+async function overallOfficersView(){
+  const [users,officers]=await Promise.all([api('/users'),api('/overall-review/officers')]);
+  const eligible=users.filter(user=>user.active&&user.role!=='eho');
+  return `${heading('Overall review officers','Only the account explicitly assigned to Daniel or Laura can submit the four-weekly review. This grant does not change area access or daily-check permissions.')}
+    <section class="card"><h2>Authorize an existing account</h2><form id="overall-officers-form"><label class="field"><span>Officer</span><select name="officer_name" required>${opt('','Choose officer','')}${['Daniel','Laura'].map(name=>opt(name,name,'')).join('')}</select></label><label class="field"><span>Existing account</span><select name="user_id" required>${opt('','Choose account','')}${eligible.map(user=>opt(user.id,`${user.display_name} · ${user.email} · ${user.role}`,'' )).join('')}</select></label><p>Do not use a shared account. Only select the named officer’s individually attributable account.</p><button class="btn primary" type="submit">Authorize account</button></form></section>
+    <section class="card"><h2>Current authorizations</h2>${officers.length?officers.map(officer=>`<article class="record-entry"><strong>${e(officer.officer_name)}</strong> · ${e(officer.display_name)} · ${e(officer.email)}<p>Authorized ${e(ukTime(officer.authorized_at))}</p><button class="btn small" data-action="overall-officer-revoke" data-name="${e(officer.officer_name)}">Revoke authorization</button></article>`).join(''):'<p>No Daniel or Laura account is currently authorized.</p>'}</section>`;
+}
 async function incidentView(area){
  const [incidents,equipment]=await Promise.all([api(`/areas/${encodeURIComponent(area)}/incidents`),api(`/areas/${encodeURIComponent(area)}/equipment`)]);
  const items=incidents.map(i=>`<article class="record-entry"><h3>${e(i.category)} · ${e(i.status)}</h3><p>${e(i.description)}</p><p>Reported by ${e(i.reporter_name)} · ${e(ukTime(i.reported_at))} UK</p><p>Affected: ${e(i.affected||'Not specified')} · Action: ${e(i.corrective_action||'None recorded')}</p><details><summary>Follow-up history</summary><ul>${i.history.map(x=>`<li>${e(x.status)} · ${e(x.note)} · ${e(x.actor_name)} · ${e(ukTime(x.created_at))}</li>`).join('')}</ul></details>${isManager()&&i.status!=='CLOSED'?`<form class="incident-followup" data-id="${e(i.id)}"><label class="field"><span>Status</span><select name="status">${['OPEN','UNDER INVESTIGATION','AWAITING ACTION','RESOLVED','CLOSED'].map(x=>opt(x,x,i.status)).join('')}</select></label><label class="field"><span>Follow-up / reason (required)</span><textarea name="note" maxlength="2000" required></textarea></label><button class="btn" type="submit">Save follow-up</button></form>`:''}</article>`).join('');
@@ -486,6 +554,11 @@ async function action(button){
     const reason=prompt('Reason (required for safety-critical tasks):')||'';const out=await api(`/areas/${encodeURIComponent(S.area)}/tasks/${encodeURIComponent(button.dataset.id)}/edit`,'POST',{active:button.dataset.active!=='1',change_reason:reason});await render();message(out?.status==='draft'?'Draft created: open Approvals to submit.':'Task updated.');return;
   }
   if(what==='task-complete'){S.completeTaskId=button.dataset.id;S.screen='task-complete';return render();}
+  if(what==='overall-officer-revoke'){
+    if(!confirm(`Revoke ${button.dataset.name}'s four-week review authorization? Existing signed reviews remain unchanged.`))return;
+    await api(`/overall-review/officers/${encodeURIComponent(button.dataset.name)}`,'DELETE');
+    await render();message('Overall review authorization revoked.');return;
+  }
   if(what==='print'){window.print();return;}
 }
 document.addEventListener('input',event=>{if(event.target.closest('#editor-form'))updateEditor(event.target);updateDiaryExceptionFields(event.target);});
@@ -560,6 +633,29 @@ document.addEventListener('submit',async event=>{
       await api('/daily-report-settings','POST',{report_time:form.elements.report_time.value});await render();message('Settings saved.');
     }else if(form.id==='daily-filter-form'){
       S.dailyDay=form.elements.day.value;S.dailyArea=form.elements.area?.value||S.area;await render();
+    }else if(form.id==='weekly-period-form'){
+      S.weeklyPeriodStart=form.elements.week_start.value;await render();
+    }else if(form.id==='four-weekly-period-form'){
+      S.fourWeeklyPeriodStart=form.elements.period_start.value;await render();
+    }else if(form.id==='weekly-review-form'||form.id==='four-weekly-review-form'){
+      const weekly=form.id==='weekly-review-form';
+      const period=weekly?S.weeklyPeriodStart:S.fourWeeklyPeriodStart;
+      const actions=form.elements.outstanding_actions.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+      const completed=[...form.querySelectorAll('[name=completed_action_ids]:checked')].map(x=>x.value);
+      const payload={
+        [weekly?'week_start':'period_start']:period,
+        comments:form.elements.comments.value,
+        outstanding_actions:actions,
+        completed_action_ids:completed,
+        acknowledge_outstanding:form.elements.acknowledge_outstanding.checked,
+      };
+      const saved=weekly
+        ?await api(`/areas/${encodeURIComponent(S.area)}/weekly-reviews`,'POST',payload)
+        :await api('/four-weekly-reviews','POST',payload);
+      await render();message(`${weekly?'Weekly':'Four-week'} review saved by ${S.user.display_name} at ${ukTime(saved.submitted_at)} · ${reviewStatusLabel(saved.status)}.`);
+    }else if(form.id==='overall-officers-form'){
+      await api('/overall-review/officers','POST',{officer_name:form.elements.officer_name.value,user_id:form.elements.user_id.value});
+      await render();message('Overall review officer authorization recorded.');
     }else if(form.id==='user-form'){
       const payload={display_name:form.elements.display_name.value,email:form.elements.email.value,role:form.elements.role.value,areas:[...form.querySelectorAll('[name=area]:checked')].map(x=>x.value)};
       if(!S.userEdit&&payload.role==='eho')payload.expires_at=form.elements.expires_at.value;

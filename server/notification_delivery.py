@@ -25,7 +25,25 @@ def settings_from_env():
 
 def render_message(conn,row,config):
     p=json.loads(row['payload']);m=EmailMessage();m['From']=config['sender'];m['To']=row['recipient_email']
-    if row['kind']=='daily_report':
+    if row['kind']=='urgent_exception':
+        m['Subject']='URGENT — Eldwick Food Safety Hub — exception in '+str(row['area_id'])
+        lines=[
+            'Immediate food-safety exception alert',
+            'Area: '+str(row['area_id']),
+            'Activity: '+str(p['activity']),
+            'Recorded by: '+str(p['reported_by']),
+            'Recorded at: '+str(p['submitted_at']),
+            'Problem: '+str(p['problem']),
+        ]
+        if p.get('equipment'):lines.append('Equipment: '+str(p['equipment']))
+        if p.get('temperature_c') is not None:lines.append('Temperature: '+str(p['temperature_c'])+' °C')
+        if p.get('limits'):lines.append('Recorded limits: '+json.dumps(p['limits'],ensure_ascii=False))
+        lines.extend([
+            'Corrective action: '+str(p.get('corrective_action') or 'None recorded'),
+            'Follow-up: '+str(p.get('follow_up') or 'None recorded'),
+            'Follow-up status: '+str(p.get('follow_up_status') or 'not recorded'),
+        ])
+    elif row['kind']=='daily_report':
         m['Subject']='Eldwick Food Safety Hub — daily report '+p['report_day']
         report=conn.execute('SELECT payload FROM daily_report_snapshots WHERE id=?',(p['report_id'],)).fetchone()
         if not report:raise ValueError('Report snapshot missing')

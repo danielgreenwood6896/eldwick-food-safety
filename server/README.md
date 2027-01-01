@@ -166,3 +166,42 @@ controls, or other area diaries. The current pilot has not been validated by a
 local authority or approved for real operational records. Use synthetic data
 only until separate deployment, security, business-approval and operational
 readiness reviews are completed.
+
+## V2 accountability reviews
+
+The central development server separates accountability into three levels:
+
+* **Daily:** the person performing checks submits the original area diary
+  records. The existing Deli manager note remains optional and is not required
+  for daily completion or a substitute for the weekly review.
+* **Weekly:** an active manager assigned to the operational area (or an owner)
+  reviews one completed UK Monday–Sunday week at
+  `/api/areas/<area>/weekly-reviews`. The summary includes daily completion,
+  incomplete checks, failed records, corrective actions, unresolved incidents
+  and procedure changes.
+* **Four-weekly:** an overall reviewer inspects a period of four consecutive
+  completed UK calendar weeks across all four areas at
+  `/api/four-weekly-reviews`. It includes area completion summaries, open
+  exceptions/incidents/actions, procedure changes and the status of each
+  area's four weekly reviews.
+
+Review submissions capture the reviewer account/name, server timestamp,
+comments and immutable summary snapshot. A review with incomplete checks,
+unresolved exceptions/incidents or overdue weekly reviews is recorded as
+`reviewed_with_outstanding`; it is never marked satisfactory automatically.
+The reviewer must acknowledge findings and have at least one explicit open
+management action. Actions and their completion events are append-only.
+
+An owner must explicitly assign an existing active individual account to
+Daniel or Laura using `/api/overall-review/officers`; there are no default
+overall-review grants, and this grant does not expand the account's daily area
+permissions. Revocations are recorded in immutable authorization history.
+Do not use shared accounts. No real officer account is enabled in the
+fictional practice database.
+
+Failed food-safety records independently capture `urgent_exception` outbox
+items for active area managers and owners in the same database transaction.
+They do not wait for weekly/four-weekly reviews or routine notification rules.
+The outbox is not a real-time delivery guarantee: SMTP remains disabled unless
+an operator explicitly configures and invokes the separately documented
+private delivery process. No real notification was sent during development.

@@ -25,6 +25,42 @@ def allowed(area, write=False, manage=False):
     if write: return g.user['role'] in ('admin','manager','staff')
     return True
 
+def capture_exception_alert(conn,area,record_id,activity,actor_name,submitted_at,data,action):
+    """Capture a manager alert in the same transaction as a failed record."""
+    exception=data.get('exception') if isinstance(data,dict) else None
+    if not isinstance(exception,dict):
+        exception={}
+    problem=exception.get('problem') or data.get('problem') or data.get('description') or 'Failed check'
+    payload={
+        'record_id':record_id,
+        'activity':activity,
+        'reported_by':actor_name,
+        'submitted_at':submitted_at,
+        'equipment':data.get('equipment_name_at_reading'),
+        'temperature_c':data.get('temperature_c'),
+        'limits':data.get('limits_at_reading'),
+        'problem':problem,
+        'corrective_action':action,
+        'follow_up':exception.get('follow_up') or data.get('follow_up'),
+        'follow_up_status':exception.get('follow_up_status') or data.get('follow_up_status') or 'not recorded',
+        'link':'/central?area='+area,
+    }
+    recipients=conn.execute(
+        "SELECT DISTINCT u.* FROM users u LEFT JOIN user_areas a ON a.user_id=u.id WHERE u.active=1 AND (u.expires_at IS NULL OR u.expires_at>?) AND (u.role='admin' OR (u.role='manager' AND a.area_id=?))",
+        (submitted_at,area),
+    ).fetchall()
+    for recipient in recipients:
+        notification_id=uid()
+        cursor=conn.execute(
+            'INSERT OR IGNORE INTO notification_outbox(id,unique_key,kind,area_id,recipient_id,recipient_email,trigger_at,created_at,payload) VALUES(?,?,?,?,?,?,?,?,?)',
+            (notification_id,'urgent_exception:'+record_id+':'+recipient['id'],'urgent_exception',area,recipient['id'],recipient['email'],submitted_at,submitted_at,dump(payload)),
+        )
+        if cursor.rowcount:
+            conn.execute(
+                'INSERT INTO notification_attempts(id,notification_id,attempted_at,result,detail) VALUES(?,?,?,?,?)',
+                (uid(),notification_id,submitted_at,'captured','Immediate exception alert captured; delivery remains explicitly configured'),
+            )
+
 def number(v): return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
 def string(v,maximum=1000): return isinstance(v,str) and 0<len(v.strip())<=maximum
 
@@ -441,6 +477,9 @@ def add_record(area):
             if not latest or dict(latest)!=dict(equipment):
                 conn.rollback(); return fail('Equipment changed; refresh',409)
         conn.execute('INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,equipment_id,checklist_version_id,data) VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,area,activity,g.user['id'],g.user['display_name'],int(result),action.strip(),equipment['id'] if equipment else None,version['id'] if version else None,dump(payload)))
+        if not result:
+            submitted_at=conn.execute('SELECT submitted_at FROM records WHERE id=?',(ident,)).fetchone()['submitted_at']
+            capture_exception_alert(conn,area,ident,activity,g.user['display_name'],submitted_at,payload,action.strip())
         audit(conn,g.user['id'],'record_created',ident,area,{'activity':activity,'passed':result}); conn.commit()
     except Exception: conn.rollback(); raise
     r=conn.execute('SELECT submitted_at FROM records WHERE id=?',(ident,)).fetchone()

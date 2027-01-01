@@ -100,6 +100,8 @@ def create_app(config=None):
     upgrade3d(conn)
     from .migration3e import upgrade as upgrade3e
     upgrade3e(conn)
+    from .migration3f import upgrade as upgrade3f
+    upgrade3f(conn)
     conn.executemany('INSERT OR IGNORE INTO areas(id,name) VALUES(?,?)',AREAS)
     conn.commit(); conn.close()
     app.config['DUMMY_HASH']=PH.hash(token())
@@ -129,10 +131,12 @@ def create_app(config=None):
     from .schedules import schedules
     from .management_reports import management_reports
     from .incidents import incidents
+    from .accountability import accountability
     app.register_blueprint(central)
     app.register_blueprint(identity,url_prefix='/api')
     app.register_blueprint(operations,url_prefix='/api')
     app.register_blueprint(schedules,url_prefix='/api')
     app.register_blueprint(management_reports,url_prefix='/api')
     app.register_blueprint(incidents,url_prefix='/api')
+    app.register_blueprint(accountability,url_prefix='/api')
     return app

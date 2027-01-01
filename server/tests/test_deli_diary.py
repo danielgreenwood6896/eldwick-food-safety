@@ -101,6 +101,31 @@ def test_deli_satisfactory_day_signoff_and_area_isolation(ctx):
     }).status_code == 403
 
 
+def test_daily_checks_do_not_require_the_optional_manager_note(ctx):
+    client, admin = ctx['client'], ctx['admin']
+    staff = create_deli_staff(client, admin)
+    equipment, opening, closing = create_daily_controls(client, ctx)
+
+    assert record_check(client, staff, 'opening', opening).status_code == 201
+    for temperature in (3.4, 4.1):
+        response = client.post('/api/areas/deli/records', headers=headers(staff), json={
+            'activity': 'temperature',
+            'data': {'equipment_id': equipment, 'temperature_c': temperature},
+        })
+        assert response.status_code == 201 and response.json['passed'] is True
+    assert record_check(client, staff, 'closing', closing).status_code == 201
+
+    today = datetime.now(ZoneInfo('Europe/London')).date().isoformat()
+    page = client.get('/api/areas/deli/records', headers=headers(staff), query_string={
+        'from': today, 'to': today,
+    })
+    assert page.status_code == 200
+    activities = [record['activity'] for record in page.json['records']]
+    assert activities.count('opening') == activities.count('closing') == 1
+    assert activities.count('temperature') == 2
+    assert 'diary_signoff' not in activities
+
+
 def test_deli_exception_requires_details_and_blocks_satisfactory_signoff(ctx):
     client, manager, admin = ctx['client'], ctx['tokens']['manager'], ctx['admin']
     staff = create_deli_staff(client, admin)

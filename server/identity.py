@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, g, jsonify, request
 from argon2.exceptions import InvalidHashError, VerificationError
 from .core import PH, ROLES, areas_for, audit, auth, can_area, db, digest, fail, later, manage_target, now, password_ok, token, uid, valid_email, valid_name
+from .accountability import overall_officer
 
 identity=Blueprint('identity',__name__)
 
@@ -24,9 +25,28 @@ def login():
     if not isinstance(email,str) or not isinstance(password,str) or len(email)>254 or len(password)>256: return fail('Invalid credentials',401)
     conn=db(); key=digest((request.remote_addr or 'unknown')+'|'+email.strip().lower()); attempt=conn.execute('SELECT * FROM login_attempts WHERE key=?',(key,)).fetchone()
     if attempt and attempt['blocked_until'] and attempt['blocked_until']>now(): return fail('Please try again later',429)
-    user=conn.execute('SELECT * FROM users WHERE email=? COLLATE NOCASE',(email.strip(),)).fetchone()
-    try: ok=PH.verify(user['password_hash'] if user else current_app.config['DUMMY_HASH'],password)
-    except (VerificationError,InvalidHashError): ok=False
+    alias=email.strip().lower()
+    aliases=current_app.config.get('PRACTICE_LOGIN_ALIASES')
+    if current_app.config.get('PRACTICE_FIXTURE_MODE') is True and isinstance(aliases,dict) and alias in ('staff','manager'):
+        credentials=aliases.get(alias)
+        expected_email=credentials.get('email') if isinstance(credentials,dict) else None
+        expected_password=credentials.get('password') if isinstance(credentials,dict) else None
+        user=conn.execute('SELECT * FROM users WHERE email=? COLLATE NOCASE',(expected_email,)).fetchone() if isinstance(expected_email,str) else None
+        expected_role=alias
+        valid_target=(
+            isinstance(expected_email,str)
+            and expected_email.lower().endswith('@example.test')
+            and isinstance(expected_password,str)
+            and 0<len(expected_password)<=256
+            and user is not None
+            and user['role']==expected_role
+            and 'deli' in areas_for(conn,user)
+        )
+        ok=valid_target and secrets.compare_digest(password,expected_password)
+    else:
+        user=conn.execute('SELECT * FROM users WHERE email=? COLLATE NOCASE',(email.strip(),)).fetchone()
+        try: ok=PH.verify(user['password_hash'] if user else current_app.config['DUMMY_HASH'],password)
+        except (VerificationError,InvalidHashError): ok=False
     if not ok or not user or not user['active'] or (user['expires_at'] and user['expires_at']<=now()):
         if attempt and attempt['first_at']>later(-15): count=attempt['count']+1; first=attempt['first_at']
         else: count=1; first=now()
@@ -38,7 +58,7 @@ def login():
     try:
         conn.execute('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',(digest(value),user['id'],expiry)); audit(conn,user['id'],'login',user['id']); conn.commit()
     except Exception: conn.rollback(); raise
-    return jsonify({'token':value,'expires_at':expiry,'user':{'id':user['id'],'display_name':user['display_name'],'role':user['role'],'areas':areas_for(conn,user)}})
+    return jsonify({'token':value,'expires_at':expiry,'user':{'id':user['id'],'display_name':user['display_name'],'role':user['role'],'areas':areas_for(conn,user),'overall_review_officer':overall_officer(conn,user['id'])}})
 
 @identity.post('/logout')
 @auth
@@ -52,7 +72,8 @@ def logout():
 @identity.get('/me')
 @auth
 def me():
-    return jsonify({'id':g.user['id'],'display_name':g.user['display_name'],'role':g.user['role'],'areas':areas_for(db(),g.user)})
+    conn=db()
+    return jsonify({'id':g.user['id'],'display_name':g.user['display_name'],'role':g.user['role'],'areas':areas_for(conn,g.user),'overall_review_officer':overall_officer(conn,g.user['id'])})
 
 @identity.get('/users')
 @auth

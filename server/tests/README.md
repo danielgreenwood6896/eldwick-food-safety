@@ -2,6 +2,12 @@
 
 From the repository root, install `server/requirements-test.txt` in a private virtual environment and run `python -m pytest -q server/tests`. The tests create temporary databases and random synthetic credentials. The central integration test exercises the served entry point and the Flask API with separate manager, staff and EHO clients; it is not a substitute for a browser or security assessment.
 
+Accountability review tests also run independently with
+`python -m pytest -q server/tests/test_accountability.py`. They use temporary
+synthetic databases, assert area/role enforcement and append-only history, and
+verify that failed-record alerts are captured independently of routine
+notification schedules. No email is sent.
+
 `central_ui_fixture.py` and `central_ui_smoke.mjs` support an additional real-browser smoke test without launching a browser themselves. Start the fixture from the repository root with a new **empty private directory outside the repository**:
 
 ```
@@ -22,3 +28,10 @@ field and elapsed-time counts; these are not a substitute for timing a person
 using a physical phone, and do not by themselves establish the 1–2 minute
 usability target. The pilot smoke also does not replace independent review of
 the business-approved limits and procedures.
+
+To restart an existing fixture without reseeding its data, pass
+`--reuse-existing`. Practice-only username aliases are disabled by default;
+enabling them additionally requires `--enable-practice-logins` and a
+mode-0600 `practice-login-aliases.json` inside the fixture directory. Keep
+that file outside the repository. Aliases work only in the explicitly enabled
+fixture app and must map to active synthetic Deli staff/manager accounts.

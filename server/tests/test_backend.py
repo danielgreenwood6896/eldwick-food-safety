@@ -151,6 +151,31 @@ def test_inspector_expiry_and_login_lockout(ctx):
     for _ in range(5): assert c.post('/api/login',json={'email':'none@example.test','password':password()}).status_code==401
     assert c.post('/api/login',json={'email':'none@example.test','password':password()}).status_code==429
 
+def test_practice_username_aliases_require_explicit_fixture_mode(ctx):
+    c=ctx['client']; app=ctx['app']
+    staff_password=password(); manager_password=password()
+    created=c.post('/api/users',headers=headers(ctx['admin']),json={
+        'email':'practice-staff@example.test','display_name':'Synthetic Deli staff',
+        'role':'staff','areas':['deli'],'password':staff_password,
+    })
+    assert created.status_code==201
+    app.config['PRACTICE_LOGIN_ALIASES']={
+        'staff':{'email':'practice-staff@example.test','password':password()},
+        'manager':{'email':'manager@example.test','password':manager_password},
+    }
+
+    assert c.post('/api/login',json={'email':'staff','password':app.config['PRACTICE_LOGIN_ALIASES']['staff']['password']}).status_code==401
+    app.config['PRACTICE_FIXTURE_MODE']=True
+    staff_login=c.post('/api/login',json={'email':'staff','password':app.config['PRACTICE_LOGIN_ALIASES']['staff']['password']})
+    manager_login=c.post('/api/login',json={'email':'manager','password':manager_password})
+    assert staff_login.status_code==manager_login.status_code==200
+    assert staff_login.json['user']['role']=='staff' and staff_login.json['user']['areas']==['deli']
+    assert manager_login.json['user']['role']=='manager' and 'deli' in manager_login.json['user']['areas']
+    assert c.post('/api/login',json={'email':'staff','password':password()}).status_code==401
+    app.config['PRACTICE_FIXTURE_MODE']=False
+    assert c.post('/api/login',json={'email':'staff','password':app.config['PRACTICE_LOGIN_ALIASES']['staff']['password']}).status_code==401
+    assert c.post('/api/login',json={'email':'staff@example.test','password':ctx['passwords']['staff']}).status_code==200
+
 def test_london_dst_date_bounds_and_staff_cannot_manage_audit(ctx):
     from server.operations import bounds
     assert bounds('2026-03-29','2026-03-29')==('2026-03-29T00:00:00.000Z','2026-03-29T23:00:00.000Z')
