@@ -152,6 +152,45 @@ def test_checklist_rejection_revised_version_and_history(ctx):
     assert len(versions)==2 and versions[0]['questions'][0]['max']==7 and versions[1]['questions'][0]['max']==5
     assert c.post(BASE+'/checklists/opening',headers=headers(staff),json={'base_version':2,'questions':[qs],'change':'attempt'}).status_code==403
 
+def test_mandatory_question_removal_is_rejected_then_independently_approved(ctx):
+    c=ctx['client'];a=ctx['admin'];m=ctx['tokens']['manager'];staff=ctx['tokens']['staff'];eho=ctx['tokens']['eho']
+    required=question('Fictional mandatory question to retain in history')
+    optional={**required,'id':'optional-history-question','text':'Fictional optional question','mandatory':False,'temperature':False,'note':False,'min':None,'max':None}
+    initial=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':0,'change':'Fictional initial checklist','questions':[required,optional]})
+    assert initial.status_code==202
+    version=approve_draft(c,AREA,initial.json['id'],m,a)['id']
+    record=c.post(BASE+'/records',headers=headers(staff),json={'activity':'opening','checklist_version_id':version,'data':{'answers':{'q1':{'answer':'Yes','temperature_c':3,'note':'Fictional historical note'}}}})
+    assert record.status_code==201
+
+    def remove_required(change):
+        response=c.post(BASE+'/checklists/opening',headers=headers(m),json={'base_version':1,'change':change,'questions':[optional]})
+        assert response.status_code==202
+        proposal_id=response.json['id']
+        assert c.get(BASE+'/checklist-proposals',headers=headers(m)).json[0]['status']=='draft'
+        assert submit(c,proposal_id,m).status_code==200
+        return proposal_id
+
+    first=remove_required('Fictional mandatory question removal for rejection')
+    for token in (staff,eho):
+        assert c.post(BASE+'/checklists/opening',headers=headers(token),json={'base_version':1,'change':'Fictional direct removal bypass','questions':[optional]}).status_code==403
+    assert decision(c,first,m).status_code==403
+    assert decision(c,first,a,'rejected').status_code==201
+    assert decision(c,first,a).status_code==409
+    published=c.get(BASE+'/checklists/opening',headers=headers(m)).json
+    assert len(published)==1 and published[0]['id']==version and published[0]['questions']==[required,optional]
+
+    second=remove_required('Fictional mandatory question removal for approval')
+    approved=decision(c,second,a)
+    assert approved.status_code==201 and approved.json['version']==2
+    assert decision(c,second,a).status_code==409
+    versions=c.get(BASE+'/checklists/opening',headers=headers(m)).json
+    assert len(versions)==2 and versions[0]['questions']==[optional] and versions[1]['questions']==[required,optional]
+    saved=rows(ctx,'SELECT checklist_version_id,data FROM records WHERE id=?',(record.json['id'],))
+    assert saved[0]['checklist_version_id']==version
+    assert json.loads(saved[0]['data'])['answers']['q1']['note']=='Fictional historical note'
+    assert rows(ctx,'SELECT decision FROM checklist_decisions WHERE proposal_id=?',(first,))==[{'decision':'rejected'}]
+    assert rows(ctx,'SELECT decision,version_id FROM checklist_decisions WHERE proposal_id=?',(second,))==[{'decision':'approved','version_id':approved.json['id']}]
+
 def test_initial_controlled_placeholder_cannot_be_activated_directly(ctx):
     c=ctx['client'];m=ctx['tokens']['manager'];a=ctx['admin']
     r=c.post(BASE+'/equipment',headers=headers(m),json={'name':'Fictional unapproved fridge','max_c':5,'change_reason':'Fictional initial control'});assert r.status_code==201
@@ -316,6 +355,7 @@ def test_concurrent_approvals_activate_once_and_reject_superseded_configs(ctx):
     assert concurrent_decisions(first)==[201,409]
     proposals={item['id']:item for item in c.get(BASE+'/checklist-proposals',headers=headers(m)).json}
     assert proposals[first]['status']=='approved' and proposals[stale]['status']=='superseded'
+    assert decision(c,stale,reviewer).status_code==409
     assert c.get(BASE+'/equipment',headers=headers(m)).json[0]['max_c']==6
     assert decision(c,first,a).status_code==409
 

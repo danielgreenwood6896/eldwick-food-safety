@@ -48,4 +48,27 @@ test('task form keeps deadlines optional and scrolls focused controls clear of n
   assert.match(styles,/#view :is\(input,select,textarea\)\{scroll-margin-block-start:5rem\}/);
   assert.match(smoke,/\[\[1280,900\],\[768,900\],\[390,844\]\]/);
   assert.match(smoke,/result\.top>=result\.obstruction&&result\.bottom<=result\.height/);
+  assert.match(smoke,/title\.value='Synthetic task deadline validation';title\.dispatchEvent/);
+  assert.match(smoke,/field\.value='';field\.dispatchEvent/);
+  assert.match(smoke,/result\.focused,true/);
+  assert.match(smoke,/setTaskDeadline\(''\)/);
+  assert.match(smoke,/setTaskDeadline\('09:15'\)/);
+  assert.doesNotMatch(smoke,/page\.cdp\('DOM\.focus'/,'Smoke form interactions must avoid the failing CDP focus command.');
+});
+
+test('smoke covers safe question removal and stale proposal refresh',async()=>{
+  const [script,smoke]=await Promise.all([
+    readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
+    readFile(new URL('./central_ui_smoke.mjs',import.meta.url),'utf8')
+  ]);
+  assert.match(script,/data-action="remove-question"/);
+  assert.match(script,/historical versions and completed records remain unchanged/i);
+  assert.match(script,/if\(err\.status!==409\)throw err;await render\(\);message\('This proposal changed while you were reviewing it/);
+  assert.match(script,/error\.status=response\.status/);
+  assert.match(script,/if\(!isManager\(\)\)throw new Error\('Only authorised managers can remove checklist questions\.'/);
+  assert.match(smoke,/resolveAsAdmin\(proposalId,'approved'/);
+  assert.match(smoke,/decisionCount:item\?\.decision===decision\?1:0/);
+  assert.match(smoke,/resolveAsAdmin\(removalProposalId,'rejected'/);
+  assert.match(smoke,/await removeQuestion\(0\)/);
+  assert.match(smoke,/document\.querySelectorAll\('\[data-action=remove-question\]'\)\.length\),0\)/);
 });

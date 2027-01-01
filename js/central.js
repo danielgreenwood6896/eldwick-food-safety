@@ -21,7 +21,7 @@ async function api(path, method='GET', payload) {
   let response;
   try { response=await fetch('/api'+path,opts); } catch { throw new Error('Cannot reach the central server. No local fallback or automatic retry was used.'); }
   if(response.status===401 && S.user){resetSession(); chrome(); loginView(); throw new Error('Session ended. Please sign in again.');}
-  if(!response.ok) { let info={}; try { info=await response.json(); } catch {} throw new Error(info.error || `Server error (${response.status})`); }
+  if(!response.ok) { let info={}; try { info=await response.json(); } catch {} const error=new Error(info.error || `Server error (${response.status})`);error.status=response.status;throw error; }
   return response.status===204?null:response.json();
 }
 function chrome() {
@@ -90,8 +90,8 @@ function editorHtml(){
     <label class="field"><span>Recurrence</span><select data-q="${i}" data-prop="recurrence"><option value="daily" ${q.recurrence==='daily'?'selected':''}>Daily</option><option value="weekly" ${q.recurrence==='weekly'?'selected':''}>Weekly · Monday</option><option value="monthly" ${q.recurrence==='monthly'?'selected':''}>Monthly · first day</option></select></label>
     ${[['active','Active'],['mandatory','Answer mandatory'],['temperature','Require temperature'],['note','Require explanatory note on every submission'],['photo','Require photo'],['safety_critical','Safety-critical control (second approval required)']].map(([p,t])=>`<label class="checkline"><input type="checkbox" data-q="${i}" data-prop="${p}" ${q[p]?'checked':''}>${t}</label>`).join('')}
     <div class="grid2"><label class="field"><span>Minimum °C (optional)</span><input type="number" step="any" data-q="${i}" data-prop="min" value="${q.min===null?'':e(q.min)}"></label><label class="field"><span>Maximum °C (optional)</span><input type="number" step="any" data-q="${i}" data-prop="max" value="${q.max===null?'':e(q.max)}"></label></div>
-    <div class="toolbar"><button type="button" class="btn small" data-action="move-up" data-index="${i}" ${i===0?'disabled':''}>Move up</button><button type="button" class="btn small" data-action="move-down" data-index="${i}" ${i===ed.questions.length-1?'disabled':''}>Move down</button></div></div>`).join('');
-  return `<section class="card" id="editor"><h2>Edit ${e(ed.kind)} checklist</h2><p>Based on version ${ed.base}. Deactivate rather than delete questions to preserve clarity. Publishing creates a new version; historical submissions retain their version.</p><form id="editor-form">${questions}<button class="btn" type="button" data-action="add-question">Add question</button><label class="field"><span>Describe this change</span><textarea name="change" maxlength="2000" required>${e(ed.change)}</textarea></label><div class="toolbar"><button class="btn primary" type="submit">Publish new version</button><button class="btn" type="button" data-action="cancel-editor">Discard draft</button></div></form></section>`;
+    <div class="toolbar"><button type="button" class="btn small" data-action="move-up" data-index="${i}" ${i===0?'disabled':''}>Move up</button><button type="button" class="btn small" data-action="move-down" data-index="${i}" ${i===ed.questions.length-1?'disabled':''}>Move down</button><button type="button" class="btn small" data-action="remove-question" data-index="${i}">Remove question</button></div></div>`).join('');
+  return `<section class="card" id="editor"><h2>Edit ${e(ed.kind)} checklist</h2><p>Based on version ${ed.base}. Deactivation keeps a question in the new version as inactive. Removal omits it from the proposed version; historical versions and completed records remain unchanged. Removing a mandatory question requires independent approval.</p><form id="editor-form">${questions}<button class="btn" type="button" data-action="add-question">Add question</button><label class="field"><span>Describe this change</span><textarea name="change" maxlength="2000" required>${e(ed.change)}</textarea></label><div class="toolbar"><button class="btn primary" type="submit">Publish new version</button><button class="btn" type="button" data-action="cancel-editor">Discard draft</button></div></form></section>`;
 }
 async function openEditor(kind){
   const area=S.area;
@@ -263,7 +263,19 @@ async function action(button){
   }
   if(what==='proposal-submit'){await api(`/areas/${encodeURIComponent(S.area)}/checklist-proposals/${encodeURIComponent(button.dataset.id)}/submit`,'POST',{});await render();message('Submitted for independent approval.');return;}
   if(what==='approval-grant'){await api(`/areas/${encodeURIComponent(S.area)}/approval-grants`,'POST',{user_id:button.dataset.id,enabled:button.dataset.enabled!=='1'});await render();message('Approval authority updated.');return;}
-  if(what==='proposal-decision'){const note=prompt('Reason for '+button.dataset.decision+' (required):');if(!note?.trim())return;await api(`/areas/${encodeURIComponent(S.area)}/checklist-proposals/${encodeURIComponent(button.dataset.id)}/decision`,'POST',{decision:button.dataset.decision,note});await render();message('Decision recorded.');return;}
+  if(what==='proposal-decision'){
+    const note=prompt('Reason for '+button.dataset.decision+' (required):');if(!note?.trim())return;
+    try { await api(`/areas/${encodeURIComponent(S.area)}/checklist-proposals/${encodeURIComponent(button.dataset.id)}/decision`,'POST',{decision:button.dataset.decision,note});await render();message('Decision recorded.'); }
+    catch(err){if(err.status!==409)throw err;await render();message('This proposal changed while you were reviewing it. The latest status and details are shown; no decision was resubmitted.',true);}
+    return;
+  }
+  if(what==='remove-question'){
+    if(!isManager())throw new Error('Only authorised managers can remove checklist questions.');
+    const i=Number(button.dataset.index),question=S.editor?.questions[i];
+    if(!question)throw new Error('This question is no longer in the draft.');
+    if(!confirm(`Remove "${question.text}" from this draft? This is not deactivation. Historical checklist versions and completed records will remain unchanged. Removing a mandatory question requires independent approval.`))return;
+    S.editor.questions.splice(i,1);return render();
+  }
   if(what==='run-jobs'){const result=await api('/jobs/run','POST',{});await render();message(`Scheduler ran: ${result.captured} captured; ${result.report_created?'report created':'no new report'}. No email sent.`);return;}
   if(what==='dismiss-reset'){S.resetSecret=null;return render();}
   if(what==='user-cancel'){S.userEdit=null;return render();}

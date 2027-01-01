@@ -23,9 +23,10 @@ assert c.post('/api/areas/deli/approval-grants',json={'user_id':reviewer_id,'ena
 manager_token=c.post('/api/login',json={'email':'manager@example.test','password':pw['manager']}).json['token']
 manager_hdr={'Authorization':'Bearer '+manager_token}
 q={'id':'synthetic-q1','text':'Fictional readiness check','instructions':'Synthetic only','active':True,'mandatory':True,'recurrence':'daily','temperature':False,'note':False,'photo':False,'min':None,'max':None}
+optional_q={**q,'id':'synthetic-optional-q','text':'Fictional optional readiness note','mandatory':False}
 for area in ['deli','bistro-foh']:
  for kind in ['opening','closing']:
-  r=c.post(f'/api/areas/{area}/checklists/{kind}',json={'base_version':0,'questions':[q],'change':'Synthetic initial version'},headers=manager_hdr);assert r.status_code==202,r.json
+  r=c.post(f'/api/areas/{area}/checklists/{kind}',json={'base_version':0,'questions':[q,optional_q],'change':'Synthetic initial version'},headers=manager_hdr);assert r.status_code==202,r.json
   assert c.post(f'/api/areas/{area}/checklist-proposals/{r.json["id"]}/submit',json={},headers=manager_hdr).status_code==200
   assert c.post(f'/api/areas/{area}/checklist-proposals/{r.json["id"]}/decision',json={'decision':'approved','note':'Synthetic initial approval'},headers=hdr).status_code==201
 r=c.post('/api/areas/deli/equipment',json={'name':'Fictional fridge','min_c':0,'max_c':5,'change_reason':'Synthetic initial limits'},headers=manager_hdr);assert r.status_code==201
