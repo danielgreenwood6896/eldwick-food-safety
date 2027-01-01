@@ -76,8 +76,12 @@ export async function runCentralUiSmoke({page, passwords, url}) {
     await wait(()=>!!document.querySelector('#editor-form')&&document.querySelectorAll('#editor-form [data-action=remove-question]').length===before-1);
   }
   async function openChecklistEditor(){
-    const items=(await page.snapshot()).nodes.filter(n=>n.role==='button'&&n.name==='Edit and publish new version');
-    assert.equal(items.length,2);
+    await wait(()=>document.querySelector('#view h1')?.textContent.trim()==='Checklists'
+      &&document.querySelectorAll('#view section.card').length>=2
+      &&[...document.querySelectorAll('#view button[data-action=edit-checklist]')]
+        .filter(button=>!button.disabled&&button.getClientRects().length).length>=2);
+    const items=(await page.snapshot()).nodes.filter(n=>n.role==='button'&&n.name==='Edit and publish new version'&&!n.disabled);
+    assert.equal(items.length,2,'Expected exactly two enabled checklist editor buttons after Checklists finished loading');
     await page.cdp('DOM.scrollIntoViewIfNeeded',{backendNodeId:items[0].id});
     const bounds=(await page.cdp('DOM.getBoxModel',{backendNodeId:items[0].id})).model.content;
     await page.clickAt((bounds[0]+bounds[2]+bounds[4]+bounds[6])/4,(bounds[1]+bounds[3]+bounds[5]+bounds[7])/4);
@@ -115,6 +119,28 @@ export async function runCentralUiSmoke({page, passwords, url}) {
     assert.equal(result.focused,true,`Invalid deadline must receive focus at ${width}px`);
     assert.ok(result.top>=result.obstruction&&result.bottom<=result.height,`Invalid deadline field must remain visible at ${width}px`);
   }
+  async function checkDeadlineClearOfSignInNotification(width,height){
+    await page.cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<=600});
+    const result=await page.evaluate(async()=>{
+      window.scrollTo(0,0);
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const message=document.querySelector('#message'),field=document.querySelector('#task-form [name=deadline]');
+      const label=field?.closest('label'),messageBounds=message?.getBoundingClientRect();
+      const fieldBounds=field?.getBoundingClientRect(),labelBounds=label?.getBoundingClientRect();
+      const overlaps=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
+      return {
+        announced:message?.getAttribute('role')==='status'&&message.textContent.includes('Signed in to the central development server.'),
+        messageVisible:!!message?.getClientRects().length&&getComputedStyle(message).visibility==='visible',
+        overlap:!!(messageBounds&&fieldBounds&&labelBounds&&(overlaps(messageBounds,fieldBounds)||overlaps(messageBounds,labelBounds))),
+        fieldVisible:!!fieldBounds&&fieldBounds.top>=0&&fieldBounds.bottom<=innerHeight,
+        labelVisible:!!labelBounds&&labelBounds.top>=0&&labelBounds.bottom<=innerHeight
+      };
+    });
+    assert.equal(result.announced,true,'Sign-in notification must retain its accessible status announcement');
+    assert.equal(result.messageVisible,true,`Sign-in notification must be visible at ${width}px`);
+    assert.equal(result.overlap,false,`Sign-in notification must not cover the deadline field or label at ${width}px`);
+    assert.equal(result.fieldVisible&&result.labelVisible,true,`Deadline field and label must remain visible at ${width}px`);
+  }
   async function signIn(role){
     await wait(()=>!!document.querySelector('#login-form'));
     await fill('textbox','Email',role+'@example.test');await fill('textbox','Password',passwords[role]);
@@ -135,6 +161,7 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   await click('button','Complete closing checks');await wait(()=>!!document.querySelector('#complete-form'));await chooseResult('Yes');await submitDone();
   await signOut();await signIn('manager');await deli();await nav('Tasks');await wait(()=>!!document.querySelector('#task-form'));
   assert.equal(await page.evaluate(()=>document.querySelector('#task-form [name=deadline]').required),false);
+  for(const [width,height] of [[1280,900],[768,900],[390,844]])await checkDeadlineClearOfSignInNotification(width,height);
   for(const [width,height] of [[1280,900],[768,900],[390,844]])await checkInvalidFieldAtViewport(width,height);
   await page.cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await fill('textbox','Task title','Synthetic undated task');await setTaskDeadline('');await click('button','Create task');

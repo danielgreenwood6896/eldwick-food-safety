@@ -46,7 +46,15 @@ test('task form keeps deadlines optional and scrolls focused controls clear of n
   assert.match(script,/deadline:form\.elements\.deadline\.value\|\|null/);
   assert.match(script,/<summary>Version \$\{v\.version\}/);
   assert.match(styles,/#view :is\(input,select,textarea\)\{scroll-margin-block-start:5rem;scroll-margin-block-end:1rem\}/);
+  assert.match(styles,/#message:not\(:empty\)\{width:fit-content;max-width:calc\(100% - 24px\);margin:12px auto 0/);
+  assert.doesNotMatch(styles,/#message:not\(:empty\)\{position:fixed/);
   assert.match(smoke,/\[\[1280,900\],\[768,900\],\[390,844\]\]/);
+  assert.match(smoke,/await wait\(\(\)=>document\.querySelector\('#view h1'\)\?\.textContent\.trim\(\)==='Checklists'/);
+  assert.match(smoke,/const items=\(await page\.snapshot\(\)\)\.nodes\.filter/);
+  assert.match(smoke,/assert\.equal\(items\.length,2,'Expected exactly two enabled checklist editor buttons/);
+  assert.match(smoke,/checkDeadlineClearOfSignInNotification\(width,height\)/);
+  assert.match(smoke,/message\.textContent\.includes\('Signed in to the central development server\.'\)/);
+  assert.match(smoke,/overlaps\(messageBounds,fieldBounds\)\|\|overlaps\(messageBounds,labelBounds\)/);
   assert.match(smoke,/result\.top>=result\.obstruction&&result\.bottom<=result\.height/);
   assert.match(smoke,/title\.value='Synthetic task deadline validation';title\.dispatchEvent/);
   assert.match(smoke,/field\.value='';field\.dispatchEvent/);
