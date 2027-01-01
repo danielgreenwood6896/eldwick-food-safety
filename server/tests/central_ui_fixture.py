@@ -29,7 +29,7 @@ for area in ['deli','bistro-foh']:
   r=c.post(f'/api/areas/{area}/checklists/{kind}',json={'base_version':0,'questions':[q,optional_q],'change':'Synthetic initial version'},headers=manager_hdr);assert r.status_code==202,r.json
   assert c.post(f'/api/areas/{area}/checklist-proposals/{r.json["id"]}/submit',json={},headers=manager_hdr).status_code==200
   assert c.post(f'/api/areas/{area}/checklist-proposals/{r.json["id"]}/decision',json={'decision':'approved','note':'Synthetic initial approval'},headers=hdr).status_code==201
-r=c.post('/api/areas/deli/equipment',json={'name':'Fictional fridge','min_c':0,'max_c':5,'change_reason':'Synthetic initial limits'},headers=manager_hdr);assert r.status_code==201
+r=c.post('/api/areas/deli/equipment',json={'name':'Fictional fridge','min_c':0,'max_c':5,'monitoring_frequency':'twice daily','change_reason':'Synthetic initial limits'},headers=manager_hdr);assert r.status_code==201
 assert c.post(f'/api/areas/deli/checklist-proposals/{r.json["proposal_id"]}/submit',json={},headers=manager_hdr).status_code==200
 assert c.post(f'/api/areas/deli/checklist-proposals/{r.json["proposal_id"]}/decision',json={'decision':'approved','note':'Synthetic initial approval'},headers=hdr).status_code==201
 (p/'credentials.json').write_text(json.dumps(pw));os.chmod(p/'credentials.json',0o600)

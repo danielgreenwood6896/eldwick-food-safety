@@ -35,6 +35,8 @@ def test_central_multi_role_workflow_and_static_entry(tmp_path):
     payload={'activity':'opening','checklist_version_id':v1,'data':{'answers':{'fictional-q':{'answer':'No'}}},'corrective_action':''}
     assert staff.post('/api/areas/deli/records',headers=sh,json=payload).status_code==400
     payload['corrective_action']='Fictional correction made'
+    assert staff.post('/api/areas/deli/records',headers=sh,json=payload).status_code==400
+    payload['data']['exception']={'problem':'Synthetic failed opening check','affected':'Synthetic equipment','follow_up':'Manager verification','follow_up_status':'completed'}
     old=staff.post('/api/areas/deli/records',headers=sh,json=payload)
     assert old.status_code==201 and old.json['passed'] is False and old.json['submitted_at'].endswith('Z')
     q['text']='Edited fictional question';q['temperature']=True;q['min']=0;q['max']=5

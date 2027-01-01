@@ -2,7 +2,7 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const names = {'bistro-foh':'Bistro Front of House','bistro-boh':'Bistro Back of House','deli':'The Deli','creamery':'Eldwick Creamery'};
-const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,formVersion:null,from:'',to:'',query:''};
+const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,formVersion:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[]};
 const label = id => names[id] || id;
 const isManager = () => S.user && ['admin','manager'].includes(S.user.role);
 const canWrite = () => S.user && ['admin','manager','staff'].includes(S.user.role);
@@ -21,18 +21,18 @@ async function api(path, method='GET', payload) {
   let response;
   try { response=await fetch('/api'+path,opts); } catch { throw new Error('Cannot reach the central server. No local fallback or automatic retry was used.'); }
   if(response.status===401 && S.user){resetSession(); chrome(); loginView(); throw new Error('Session ended. Please sign in again.');}
-  if(!response.ok) { let info={}; try { info=await response.json(); } catch {} const error=new Error(info.error || `Server error (${response.status})`);error.status=response.status;throw error; }
+  if(!response.ok) { let info={}; try { info=await response.json(); } catch {} const extra=Array.isArray(info.blockers)?` · ${info.blockers.join('; ')}`:'';const error=new Error((info.error || `Server error (${response.status})`)+extra);error.status=response.status;throw error; }
   return response.status===204?null:response.json();
 }
 function chrome() {
   if(!S.user){$('#account').innerHTML='';$('#nav').hidden=true;$('#nav').innerHTML='';return;}
   $('#account').innerHTML=`<div><b>${e(S.user.display_name)}</b><small> · ${e(S.user.role.toUpperCase())}</small></div><label>Area<select id="area-select" aria-label="Operational area"><option value="">Select an area</option>${S.user.areas.map(a=>`<option value="${e(a)}" ${a===S.area?'selected':''}>${e(label(a))}</option>`).join('')}</select></label><button class="btn small" data-action="logout">Log out</button>`;
-  const links=[['areas','Areas'],['today','Today'],...(canWrite()?[['record','Record']]:[]),['records','Records'],['report','Report'],['checklists','Checklists'],['incidents','Incidents'],...(isManager()?[['approvals','Approvals'],['staff','Staff'],['equipment','Equipment'],['tasks','Tasks'],['schedule','Schedules'],['notifications','Notifications'],['daily-reports','Daily reports'],['audit','Audit'],...(S.user.role==='admin'?[['settings','Settings']]:[])]:[])];
-  $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${S.screen===id?'on':''}">${name}</a>`).join('');
+  const links=[['today',"Today's Diary"],['records','Records & Reports'],...(isManager()?[['admin','Administration']]:[])];
+  $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${(S.screen===id||id==='records'&&S.screen==='report')?'on':''}">${name}</a>`).join('');
 }
 function loginView() { $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p><details><summary>Set or reset your password</summary><p>Use the single-use token issued by an authorised administrator.</p><form id="reset-password-form"><label class="field"><span>Reset token</span><input name="token" type="password" autocomplete="off" required></label><label class="field"><span>New password (at least 12 characters)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button class="btn" type="submit">Set password</button></form></details></section>`; }
 function areasView(){return `<section class="intro"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Choose your area</h1><p>Only areas authorised to your account are listed.</p></section><div class="site-grid">${S.user.areas.map(a=>`<button class="site-card" data-action="select-area" data-area="${e(a)}"><strong>${e(label(a))}</strong><span>Open area →</span></button>`).join('')||'<p>No areas are assigned to this account.</p>'}</div>`;}
-function heading(title,detail='') {return `<div class="area-heading"><div><p class="eyebrow">${e(label(S.area))}</p><h1>${e(title)}</h1>${detail?`<p>${e(detail)}</p>`:''}</div></div>`;}
+function heading(title,detail='') {return `${adminBackLink()}<div class="area-heading"><div><p class="eyebrow">${e(label(S.area))}</p><h1>${e(title)}</h1>${detail?`<p>${e(detail)}</p>`:''}</div></div>`;}
 async function recordsFor(area,from,to) {
   let offset=0, all=[];
   for(let i=0;i<202;i++){
@@ -43,24 +43,194 @@ async function recordsFor(area,from,to) {
   }
   throw new Error('Report pagination limit reached. Narrow the date range.');
 }
-async function todayView(area) {
+async function legacyTodayView(area) {
   const today=ukToday();
   const [opening,closing,records,tasks]=await Promise.all(['opening','closing'].map(k=>api(`/areas/${encodeURIComponent(area)}/checklists/${k}`)).concat([recordsFor(area,today,today),api(`/areas/${encodeURIComponent(area)}/tasks/today`)]));
   const checklist=(kind,versions)=>{const v=versions[0], qs=v?v.questions.filter(due):[], done=records.filter(r=>r.activity===kind).length;
     return `<div class="card"><h2>${kind==='opening'?'Opening':'Closing'} checks</h2><p>${v?`Version ${v.version} · ${qs.length} question(s) due today`:'Not yet configured'}</p><p class="muted">${done} submission(s) today. Review the records to assess completion.</p>${canWrite()&&qs.length?`<button class="btn primary" data-action="complete" data-kind="${kind}">Complete ${kind} checks</button>`:''}</div>`;};
   return `${heading('Today',`UK date: ${today}`)}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div><section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">UK deadlines and completion status. A closed area cannot accept task completions.</p>${tasks.length?tasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK ${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete task</button>`:''}</article>`).join(''):'<p>No tasks due today.</p>'}</section>`;
 }
+const adminScreens=[
+  ['checklists','Safe methods & checklists'],['incidents','Incidents'],['approvals','Safety approvals'],
+  ['staff','Staff'],['equipment','Equipment'],['tasks','Tasks'],['schedule','Schedules'],
+  ['notifications','Notifications'],['daily-reports','Daily reports'],['audit','Audit'],
+];
+function administrationView(){
+  const links=adminScreens.filter(([id])=>id!=='approvals'||isManager()).concat(S.user.role==='admin'?[['settings','Settings']]:[]);
+  return `${heading('Administration','Configuration and management controls for authorised managers and owners.')}<section class="card"><div class="admin-links">${links.map(([id,title])=>`<a class="admin-link" href="#${id}" data-screen="${id}"><strong>${e(title)}</strong><span>Open →</span></a>`).join('')}</div></section>`;
+}
+function adminBackLink(){
+  return isManager()&&S.screen!=='admin'&&adminScreens.some(([id])=>id===S.screen)?'<div class="admin-back"><a href="#admin" data-screen="admin">← Administration</a></div>':'';
+}
+function diaryFrequencyCount(frequency){
+  const value=String(frequency||'').toLowerCase().replace(/-/g,' ').replace(/\s+/g,' ').trim();
+  if(['daily','once daily','once per day','once a day'].includes(value))return 1;
+  if(['twice daily','twice per day','twice a day'].includes(value))return 2;
+  const match=value.match(/^([1-9]\d?)\s*(?:times?\s*)?(?:per|a)\s*day$/)||value.match(/^([1-9]\d?)\s*(?:times?\s*)?daily$/);
+  return match?Number(match[1]):null;
+}
+function exceptionFields(){
+  return `<div class="diary-exception-fields" hidden>
+    <label class="field"><span>What went wrong? *</span><textarea name="problem" maxlength="2000" required disabled></textarea></label>
+    <label class="field"><span>Affected food or equipment (enter “None known” if none) *</span><input name="affected" maxlength="1000" required disabled></label>
+    <label class="field"><span>Follow-up / next step *</span><textarea name="follow_up" maxlength="2000" required disabled></textarea></label>
+    <label class="field"><span>Follow-up status</span><select name="follow_up_status" required disabled><option value="completed">Immediate issue dealt with; no outstanding follow-up</option><option value="outstanding">Outstanding — manager follow-up required</option></select></label>
+  </div>`;
+}
+function setExceptionVisibility(container,visible){
+  const section=container?.querySelector('.diary-exception-fields');
+  if(!section)return;
+  section.hidden=!visible;
+  section.querySelectorAll('input,textarea,select').forEach(field=>{field.disabled=!visible;});
+}
+function updateDiaryExceptionFields(target){
+  const temperature=target.closest('.temperature-form');
+  if(temperature){
+    const value=temperature.elements.temperature.valueAsNumber;
+    const min=temperature.dataset.min===''?null:Number(temperature.dataset.min);
+    const max=temperature.dataset.max===''?null:Number(temperature.dataset.max);
+    const failed=Number.isFinite(value)&&(min!==null&&value<min||max!==null&&value>max);
+    const panel=temperature.querySelector('.temperature-exception');
+    panel.hidden=!failed;
+    panel.querySelectorAll('input,textarea,select').forEach(field=>{field.disabled=!failed;});
+    setExceptionVisibility(temperature,failed);
+    return;
+  }
+  const form=target.closest('#complete-form,#task-complete-form');
+  if(form){
+    const taskTemperature=form.id==='task-complete-form'&&form.elements.temperature_c;
+    const taskValue=taskTemperature?taskTemperature.valueAsNumber:NaN;
+    const taskMin=form.dataset.min===''?null:Number(form.dataset.min);
+    const taskMax=form.dataset.max===''?null:Number(form.dataset.max);
+    const taskOutOfRange=Number.isFinite(taskValue)&&(taskMin!==null&&taskValue<taskMin||taskMax!==null&&taskValue>taskMax);
+    const failed=form.id==='complete-form'
+      ?[...form.querySelectorAll('[data-answer]')].some(answer=>answer.value==='No')||[...form.querySelectorAll('[data-question]')].some((row,index)=>{
+          const question=S.formVersion?.questions.filter(due)[index],temperature=row.querySelector('[data-temperature]')?.valueAsNumber;
+          return question?.temperature&&Number.isFinite(temperature)&&(question.min!==null&&temperature<question.min||question.max!==null&&temperature>question.max);
+        })
+      :form.elements.passed.value==='no'||taskOutOfRange;
+    setExceptionVisibility(form,failed&&S.area==='deli');
+  }
+}
+function exceptionData(form){
+  return {problem:form.elements.problem.value,affected:form.elements.affected.value,follow_up:form.elements.follow_up.value,follow_up_status:form.elements.follow_up_status.value};
+}
+function checklistCard(kind,versions,records){
+  const version=versions[0],questions=version?version.questions.filter(due):[];
+  const entry=records.filter(r=>r.activity===kind).sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at))[0];
+  const labelText=kind==='opening'?'Opening':'Closing';
+  const quick=questions.length&&questions.every(q=>!q.temperature&&!q.note&&!q.photo);
+  let state=!version?'Not configured':!questions.length?'No checks due':entry?(entry.passed?'Completed':'Problem recorded'):'Not completed';
+  return `<section class="card diary-checks"><div class="diary-card-head"><div><p class="eyebrow">${e(labelText.toUpperCase())}</p><h2>${e(labelText)} checks</h2></div><span class="diary-status ${entry?.passed?'good':entry?'bad':''}">${e(state)}</span></div>
+    ${!version?`<p class="warn">No ${e(labelText.toLowerCase())} checklist is configured. An authorised manager must configure and approve it.</p>`:!questions.length?'<p class="muted">No active questions are due today.</p>':entry?`<p class="muted">Recorded by ${e(entry.display_name)} · ${e(ukTime(entry.submitted_at))}${entry.passed?'':' · corrective action required / recorded'}</p>`:`<ol class="diary-question-preview">${questions.map(q=>`<li>${e(q.text)}${q.temperature?' · measured temperature required':''}</li>`).join('')}</ol>`}
+      ${canWrite()?quick?`<div class="toolbar"><button class="btn primary" data-action="diary-quick-complete" data-kind="${kind}" data-version="${e(version.id)}">Confirm all ${labelText.toLowerCase()} checks satisfactory</button><button class="btn" data-action="complete" data-kind="${kind}">Record a problem / individual answers</button></div>`:`<button class="btn primary" data-action="complete" data-kind="${kind}">Record ${labelText.toLowerCase()} checks</button>`:''}
+      ${entry&&!entry.passed?`<p class="warn">A failed check is recorded. Review its corrective action and follow-up below.</p>`:''}
+      ${entry?`<details class="diary-entry-details"><summary>View recorded answers</summary>${recordHtml(entry,versions,[])}</details>`:''}
+  </section>`;
+}
+function temperatureCard(item,records){
+  const history=records.filter(r=>r.activity==='temperature'&&r.equipment_id===item.id).sort((a,b)=>a.submitted_at.localeCompare(b.submitted_at));
+  const required=diaryFrequencyCount(item.monitoring_frequency);
+  const range=[item.min_c===null?null:Number(item.min_c),item.max_c===null?null:Number(item.max_c)];
+  return `<section class="card temperature-card"><div class="diary-card-head"><div><p class="eyebrow">REQUIRED MEASUREMENT</p><h2>${e(item.name)}</h2></div><span class="diary-status ${required&&history.length>=required?'good':''}">${required?`${history.length}/${required} readings`:'Frequency needs review'}</span></div>
+    <p class="muted">Approved limits: ${range[0]===null?'no minimum':`${e(range[0])} °C`} to ${range[1]===null?'no maximum':`${e(range[1])} °C`} · Monitoring frequency: ${e(item.monitoring_frequency||'Not configured')}</p>
+    ${required===null?`<p class="warn">The monitoring frequency is blank or not an explicit daily count. Ask a manager to verify the approved frequency; satisfactory sign-off is blocked until it is clear.</p>`:''}
+    ${history.map(r=>`<p class="${r.passed?'pass':'fail'}">${e(r.data.temperature_c)} °C · ${e(ukTime(r.submitted_at))} · ${e(r.display_name)}${r.passed?'':` · Action: ${e(r.corrective_action)}`}</p>`).join('')}
+    ${canWrite()&&(!required||history.length<required)?`<form class="diary-entry-form temperature-form" data-equipment="${e(item.id)}" data-min="${range[0]??''}" data-max="${range[1]??''}">
+      <label class="field"><span>Measured temperature (°C) *</span><input type="number" step="any" inputmode="decimal" name="temperature" required></label>
+      <div class="temperature-exception" hidden><p class="fail">Outside the approved limit — record the exception before saving.</p>
+        <label class="field"><span>Immediate corrective action *</span><textarea name="action" maxlength="2000" required disabled></textarea></label>${exceptionFields()}
+      </div>
+      <button class="btn primary" type="submit">Save reading</button></form>`:''}
+  </section>`;
+}
+function diaryProblemForm(){
+  return `<details class="card diary-problem"><summary class="btn danger">Report a problem</summary><form id="diary-problem-form" class="diary-entry-form">
+    <label class="field"><span>What went wrong? *</span><textarea name="problem" maxlength="2000" required></textarea></label>
+    <label class="field"><span>Affected food or equipment (enter “None known” if none) *</span><input name="affected" maxlength="1000" required></label>
+    <label class="field"><span>Immediate corrective action *</span><textarea name="action" maxlength="2000" required></textarea></label>
+    <label class="field"><span>Follow-up / next step *</span><textarea name="follow_up" maxlength="2000" required></textarea></label>
+    <label class="field"><span>Follow-up status</span><select name="follow_up_status"><option value="completed">Immediate issue dealt with; no outstanding follow-up</option><option value="outstanding">Outstanding — manager follow-up required</option></select></label>
+    <div class="toolbar"><button class="btn primary" type="submit">Save problem</button><button class="btn" type="button" data-action="close-problem">Cancel</button></div>
+  </form></details>`;
+}
+function diaryPrintView(area,day,records,opening,closing,equipment,incidents){
+  const versions=[...opening,...closing];
+  const order=['opening','temperature','task','diary_problem','closing','diary_signoff'];
+  const rows=records.slice().sort((a,b)=>order.indexOf(a.activity)-order.indexOf(b.activity)||a.submitted_at.localeCompare(b.submitted_at));
+  const sections=rows.map(r=>{
+    const cls=r.passed?'pass':'fail';
+    const action=r.corrective_action?`<p><b>Corrective action:</b> ${e(r.corrective_action)}</p>`:'';
+    const data=r.data||{};
+    if(['opening','closing'].includes(r.activity)){
+      const version=versions.find(v=>v.id===r.checklist_version_id);
+      const answers=Object.entries(data.answers||{}).map(([id,a])=>{const q=version?.questions.find(x=>x.id===id);return `<li>${e(q?.text||id)}: ${e(a.answer||'Not answered')}${a.temperature_c!==undefined?` · ${e(a.temperature_c)} °C`:''}</li>`}).join('');
+      const issue=data.exception?`<p><b>Problem:</b> ${e(data.exception.problem)} · <b>Affected:</b> ${e(data.exception.affected)} · <b>Follow-up:</b> ${e(data.exception.follow_up)} (${e(data.exception.follow_up_status)})</p>`:'';
+      return `<article class="diary-print-entry"><h3>${e(r.activity==='opening'?'Opening checks':'Closing checks')} — <span class="${cls}">${r.passed?'Satisfactory':'Problem recorded'}</span></h3><p>${e(r.display_name)} · ${e(ukTime(r.submitted_at))} · checklist version ${e(r.checklist_version??'—')}</p><ul>${answers}</ul>${issue}${action}</article>`;
+    }
+    if(r.activity==='temperature'){
+      const x=data.exception;
+      return `<article class="diary-print-entry"><h3>Temperature — ${e(data.equipment_name_at_reading||r.equipment_id)} · <span class="${cls}">${e(data.temperature_c)} °C</span></h3><p>${e(r.display_name)} · ${e(ukTime(r.submitted_at))} · approved limits ${e(data.limits_at_reading?.min_c??'no minimum')} to ${e(data.limits_at_reading?.max_c??'no maximum')} °C</p>${action}${x?`<p><b>Problem:</b> ${e(x.problem)} · <b>Affected:</b> ${e(x.affected)} · <b>Follow-up:</b> ${e(x.follow_up)} (${e(x.follow_up_status)})</p>`:''}</article>`;
+    }
+    if(r.activity==='diary_problem'){
+      return `<article class="diary-print-entry"><h3>Problem — <span class="fail">Recorded</span></h3><p>${e(r.display_name)} · ${e(ukTime(r.submitted_at))}</p><p><b>What happened:</b> ${e(data.problem)} · <b>Affected:</b> ${e(data.affected)}</p>${action}<p><b>Follow-up:</b> ${e(data.follow_up)} (${e(data.follow_up_status)})</p></article>`;
+    }
+    if(r.activity==='diary_signoff'){
+      return `<article class="diary-print-entry"><h3>Manager review — <span class="${cls}">${e(data.review_outcome)}</span></h3><p>Reviewed by ${e(r.display_name)} · ${e(ukTime(r.submitted_at))}</p><p><b>Outstanding matters:</b> ${e(data.outstanding_issues||'None recorded')}</p>${data.system_blockers?.length?`<ul>${data.system_blockers.map(x=>`<li>${e(x)}</li>`).join('')}</ul>`:''}</article>`;
+    }
+    return `<article class="diary-print-entry"><h3>${e(r.activity)} — <span class="${cls}">${r.passed?'Satisfactory':'Problem recorded'}</span></h3><p>${e(r.display_name)} · ${e(ukTime(r.submitted_at))}</p>${action}<p>${e(JSON.stringify(data))}</p></article>`;
+  }).join('');
+  const openIncidents=incidents.filter(i=>!['RESOLVED','CLOSED'].includes(i.status));
+  return `<section class="card diary-print"><div class="diary-print-header"><div><p class="eyebrow">ELDWICK CREAMERY · FOOD SAFETY HUB</p><h1>Daily food safety diary</h1><p><b>Business:</b> Eldwick Creamery · <b>Area:</b> ${e(label(area))} · <b>Date:</b> ${e(day)}</p></div><span class="diary-watermark">SFBB-aligned digital diary<br>Not an official FSA-issued document</span></div>
+    <h2>Daily checks and records</h2>${sections||'<p>No records entered for this date.</p>'}
+    <h2>Outstanding / unresolved matters</h2>${openIncidents.length?`<ul>${openIncidents.map(i=>`<li>${e(i.category)} · ${e(i.description)} · ${e(i.status)} · ${e(i.reporter_name)} · ${e(ukTime(i.reported_at))}</li>`).join('')}</ul>`:'<p>No unresolved incidents currently recorded.</p>'}
+    <p class="muted">Generated from the original area-scoped records and checklist versions. Times shown in UK local time.</p>
+  </section>`;
+}
+async function todayView(area) {
+  if(area!=='deli') return legacyTodayView(area);
+  const day=ukToday();
+  const [opening,closing,records,equipment,tasks,incidents]=await Promise.all([
+    api(`/areas/${encodeURIComponent(area)}/checklists/opening`),api(`/areas/${encodeURIComponent(area)}/checklists/closing`),
+    recordsFor(area,day,day),api(`/areas/${encodeURIComponent(area)}/equipment`),
+    api(`/areas/${encodeURIComponent(area)}/tasks/today`),api(`/areas/${encodeURIComponent(area)}/incidents`),
+  ]);
+  const units=equipment.filter(x=>x.active&&(x.min_c!==null||x.max_c!==null));
+  S.diaryEquipment=units;S.diaryRecords=records;
+  const openingHtml=checklistCard('opening',opening,records),closingHtml=checklistCard('closing',closing,records);
+  const tempHtml=units.length?units.map(x=>temperatureCard(x,records)).join(''):'<section class="card warn"><h2>Temperature controls need configuration</h2><p>No active Deli equipment with an approved temperature limit is configured. An authorised manager must confirm the controls before satisfactory sign-off is available.</p></section>';
+  const dueTasks=tasks.filter(t=>t.status!=='CLOSED');
+  const taskHtml=dueTasks.length?`<section class="card"><h2>Other checks due today</h2>${dueTasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK${t.instructions?`<p>${e(t.instructions)}</p>`:''}${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete check</button>`:''}</article>`).join('')}</section>`:'<section class="card"><h2>Other checks due today</h2><p class="muted">No additional configured tasks are due today.</p></section>';
+  const unresolved=incidents.filter(i=>!['RESOLVED','CLOSED'].includes(i.status));
+  const signoff=records.find(r=>r.activity==='diary_signoff');
+  const checkStatus=kind=>{const record=records.filter(r=>r.activity===kind).sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at))[0];return record?(record.passed?'Completed':'Problem recorded'):'Not completed';};
+  const readingStatus=units.map(item=>{const needed=diaryFrequencyCount(item.monitoring_frequency),count=records.filter(r=>r.activity==='temperature'&&r.equipment_id===item.id).length;return `${item.name}: ${needed===null?`${count} recorded · frequency needs review`:`${count}/${needed} readings`}`;});
+  const taskStatus=dueTasks.length?dueTasks.map(task=>`${task.title}: ${task.status==='COMPLETE'?'Completed':task.status.toLowerCase()}`):['No other checks due'];
+  const completionHtml=`<section class="card diary-completion"><h2>Completion status</h2><ul><li>Opening: ${e(checkStatus('opening'))}</li>${readingStatus.map(item=>`<li>${e(item)}</li>`).join('')}<li>Other checks: ${e(taskStatus.join('; '))}</li><li>Closing: ${e(checkStatus('closing'))}</li><li>Manager review: ${signoff?e(signoff.data.review_outcome==='satisfactory'?'Signed off · satisfactory':'Signed off · outstanding matters'):'Pending'}</li></ul></section>`;
+  const signoffHtml=signoff?`<section class="card diary-signoff"><h2>Manager review</h2><p class="${signoff.passed?'pass':'warn'}">${e(signoff.data.review_outcome==='satisfactory'?'Reviewed — satisfactory':'Reviewed — outstanding matters')}</p><p>Signed by ${e(signoff.display_name)} · ${e(ukTime(signoff.submitted_at))}</p>${signoff.data.outstanding_issues?`<p><b>Outstanding issues:</b> ${e(signoff.data.outstanding_issues)}</p>`:''}${signoff.data.system_blockers?.length?`<ul>${signoff.data.system_blockers.map(x=>`<li>${e(x)}</li>`).join('')}</ul>`:''}</section>`:isManager()?`<form id="diary-signoff-form" class="card diary-signoff"><h2>Manager review and sign-off</h2><p>Review all original entries, failures and follow-up. A satisfactory sign-off is blocked by missing required checks or unresolved matters.</p><label class="field"><span>Review outcome</span><select name="outcome" required><option value="">Choose review outcome</option><option value="satisfactory">Satisfactory — no outstanding matters</option><option value="outstanding">Reviewed — outstanding matter(s)</option></select></label><label class="field"><span>Outstanding issues / review note (required when outstanding)</span><textarea name="outstanding_issues" maxlength="2000"></textarea></label><button class="btn primary" type="submit">Sign off today’s diary</button></form>`:'<section class="card diary-signoff"><h2>Manager review</h2><p class="muted">A manager or owner must review and sign off this day.</p></section>';
+  return `${heading("Today's Diary",`The Deli · ${day} · Recorder: ${S.user.display_name}`)}
+    <p class="notice">Confirm a check only after it has been physically completed. Required measurements cannot be replaced by a satisfactory confirmation.</p>
+    ${completionHtml}
+    <div class="diary-grid">${openingHtml}${closingHtml}</div>
+    <section class="diary-section"><h2>Required temperature measurements</h2>${tempHtml}</section>
+    ${taskHtml}
+    <section class="card"><h2>Problems and follow-up</h2>${records.filter(r=>['diary_problem','temperature'].includes(r.activity)&&(!r.passed||r.activity==='diary_problem')).map(r=>`<article class="record-entry"><strong>${e(r.activity==='temperature'?r.data.equipment_name_at_reading||'Temperature exception':'Reported problem')}</strong> · ${e(ukTime(r.submitted_at))}<p>${e(r.data.exception?.problem||r.data.problem||'Outside approved temperature limit')}</p><p>Action: ${e(r.corrective_action||'—')} · Follow-up: ${e(r.data.exception?.follow_up||r.data.follow_up||'—')} (${e(r.data.exception?.follow_up_status||r.data.follow_up_status||'Review required')})</p></article>`).join('')||'<p class="muted">No problems recorded today.</p>'}${unresolved.length?`<p class="warn">${unresolved.length} incident(s) remain unresolved. Review them in Administration before satisfactory sign-off.</p>`:''}${canWrite()?diaryProblemForm():''}</section>
+    ${signoffHtml}
+    <div class="diary-screen-actions"><button class="btn primary" data-action="print-diary">Print today’s SFBB-aligned diary</button></div>
+    <div class="diary-print-container">${diaryPrintView(area,day,records,opening,closing,units,incidents)}</div>`;
+}
 async function render(){
-  const gen=++S.generation; chrome(); if(!S.user){loginView();return;}
+  const gen=++S.generation; chrome(); document.body.classList.toggle('deli-diary',Boolean(S.user&&S.area==='deli'&&S.screen==='today')); if(!S.user){loginView();return;}
   if(!S.area||S.screen==='areas'){$('#view').innerHTML=areasView();return;}
   const area=S.area;$('#view').innerHTML='<section class="card">Loading central records…</section>';
   try {
     let html;
     if(S.screen==='today') html=await todayView(area);
-    else if(S.screen==='checklists') html=await checklistView(area);
+    else if(S.screen==='admin'&&isManager()) html=administrationView();
+    else if(S.screen==='checklists'&&isManager()) html=await checklistView(area);
     else if(S.screen==='complete') html=await completionView(area,S.formVersion);
     else if(S.screen==='record') html=await recordView(area);
-    else if(S.screen==='incidents') html=await incidentView(area);
+    else if(S.screen==='incidents'&&isManager()) html=await incidentView(area);
     else if(S.screen==='approvals'&&isManager()) html=await approvalsView(area);
     else if(S.screen==='staff'&&isManager()) html=await staffView();
     else if(S.screen==='equipment'&&isManager()) html=await equipmentView(area);
@@ -71,7 +241,7 @@ async function render(){
     else if(S.screen==='audit'&&isManager()) html=await auditView(area);
     else if(S.screen==='settings'&&S.user.role==='admin') html=await settingsView();
     else if(S.screen==='task-complete'&&canWrite()) html=await taskCompletionView(area);
-    else if(S.screen==='records'||S.screen==='report') html=await recordsView(area,S.screen==='report');
+    else if(S.screen==='records'||S.screen==='report') html=await recordsView(area,true);
     else html=areasView();
     if(gen===S.generation && area===S.area && S.user) $('#view').innerHTML=html;
   }catch(err){if(gen===S.generation && S.user) $('#view').innerHTML=`<section class="card"><h1>Unable to load</h1><p class="bad-t">${e(err.message)}</p><button class="btn" data-action="refresh">Try again</button></section>`;message(err.message,true);}
@@ -112,7 +282,7 @@ async function completionView(area,version){
   if(!version || version.area!==area) throw new Error('Choose a checklist from Today.');
   const qs=version.questions.filter(due); if(!qs.length) return `${heading('Checklist')}<div class="card">No active questions are due today.</div>`;
   const fields=qs.map((q,i)=>`<fieldset class="question-row" data-question="${i}"><legend><b>${i+1}. ${e(q.text)}</b></legend>${q.instructions?`<p>${e(q.instructions)}</p>`:''}<label class="field"><span>Result ${q.mandatory?'(required)':'(optional)'}</span><select data-answer ${q.mandatory?'required':''}><option value="">Choose result</option><option value="Yes">Yes · satisfactory</option><option value="No">No · problem</option></select></label>${q.temperature?`<label class="field"><span>Temperature °C · required ${q.min!==null||q.max!==null?`(acceptable ${q.min===null?'—':e(q.min)} to ${q.max===null?'—':e(q.max)})`:''}</span><input type="number" step="any" data-temperature required></label>`:''}${q.note?'<label class="field"><span>Explanatory note · required</span><textarea data-note maxlength="2000" required></textarea></label>':''}${q.photo?'<label class="field"><span>Photograph · required (PNG, JPEG, GIF or WebP; max 2 MB)</span><input type="file" data-photo accept="image/png,image/jpeg,image/gif,image/webp" required></label>':''}</fieldset>`).join('');
-  return `${heading(`${version.kind==='opening'?'Opening':'Closing'} checks`,`Checklist version ${version.version}`)}<form class="card" id="complete-form">${fields}<label class="field"><span>Corrective action · required for a failed check or out-of-range temperature</span><textarea name="corrective_action" maxlength="2000"></textarea></label><div class="toolbar"><button class="btn primary" type="submit">Submit checks</button><button type="button" class="btn" data-action="today">Cancel</button></div></form>`;
+  return `${heading(`${version.kind==='opening'?'Opening':'Closing'} checks`,`Checklist version ${version.version}`)}<form class="card" id="complete-form">${fields}<label class="field"><span>Immediate corrective action · required for any failed check</span><textarea name="corrective_action" maxlength="2000"></textarea></label>${area==='deli'?exceptionFields():''}<div class="toolbar"><button class="btn primary" type="submit">Submit checks</button><button type="button" class="btn" data-action="today">Cancel</button></div></form>`;
 }
 function fileData(file){return new Promise((resolve,reject)=>{if(!file||file.size>2*1024*1024)return reject(new Error('Photo must be present and no larger than 2 MB.'));if(!['image/png','image/jpeg','image/gif','image/webp'].includes(file.type))return reject(new Error('Choose a PNG, JPEG, GIF or WebP image.'));const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(new Error('Could not read photograph.'));r.readAsDataURL(file);});}
 async function submitChecklist(form){
@@ -124,7 +294,9 @@ async function submitChecklist(form){
     if(q.photo)a.photo=await fileData(row.querySelector('[data-photo]').files[0]);
     answer[q.id]=a;
   }
-  const saved=await api(`/areas/${encodeURIComponent(area)}/records`,'POST',{activity:v.kind,checklist_version_id:v.id,data:{answers:answer},corrective_action:form.elements.corrective_action.value});
+  const data={answers:answer};
+  if(area==='deli'&&Object.values(answer).some(a=>a.answer==='No'))data.exception=exceptionData(form);
+  const saved=await api(`/areas/${encodeURIComponent(area)}/records`,'POST',{activity:v.kind,checklist_version_id:v.id,data,corrective_action:form.elements.corrective_action.value});
   S.formVersion=null; S.screen='today'; await render();message(`Saved centrally at ${ukTime(saved.submitted_at)}. ${saved.passed?'Passed.':'Problem recorded with corrective action.'}`);
 }
 async function recordView(area){
@@ -204,7 +376,7 @@ async function scheduleView(area){
 async function taskCompletionView(area){
  const tasks=await api(`/areas/${encodeURIComponent(area)}/tasks/today`),t=tasks.find(x=>x.id===S.completeTaskId);
  if(!t||t.status==='COMPLETE'||t.status==='CLOSED')throw new Error('Task is not available to complete.');
- return `${heading('Complete task',t.title)}<form class="card" id="task-complete-form"><p>${e(t.instructions||'No additional instructions.')} · deadline ${e(t.deadline||'not set')} UK</p><label class="field"><span>Result</span><select name="passed" required><option value="">Choose result</option><option value="yes">Satisfactory</option><option value="no">Problem</option></select></label>${t.requires_temperature?ffield('temperature_c','Temperature °C','','number','step="any" required'):''}${t.requires_note?'<label class="field"><span>Explanatory note</span><textarea name="note" required maxlength="2000"></textarea></label>':''}${t.requires_photo?'<label class="field"><span>Photograph</span><input name="photo" type="file" accept="image/png,image/jpeg,image/gif,image/webp" required></label>':''}<label class="field"><span>Corrective action (required for a problem)</span><textarea name="action" maxlength="2000"></textarea></label><button class="btn primary" type="submit">Save task completion</button></form>`;
+ return `${heading('Complete task',t.title)}<form class="card" id="task-complete-form" data-min="${t.min_c??''}" data-max="${t.max_c??''}"><p>${e(t.instructions||'No additional instructions.')} · deadline ${e(t.deadline||'not set')} UK</p><label class="field"><span>Result</span><select name="passed" required><option value="">Choose result</option><option value="yes">Satisfactory</option><option value="no">Problem</option></select></label>${t.requires_temperature?ffield('temperature_c','Temperature °C','','number','step="any" required'):''}${t.requires_note?'<label class="field"><span>Explanatory note</span><textarea name="note" required maxlength="2000"></textarea></label>':''}${t.requires_photo?'<label class="field"><span>Photograph</span><input name="photo" type="file" accept="image/png,image/jpeg,image/gif,image/webp" required></label>':''}<label class="field"><span>Immediate corrective action (required for a problem)</span><textarea name="action" maxlength="2000"></textarea></label>${area==='deli'?exceptionFields():''}<button class="btn primary" type="submit">Save task completion</button></form>`;
 }
 
 async function notificationsView(area){
@@ -245,6 +417,20 @@ async function action(button){
   if(what==='select-area')return selectArea(button.dataset.area);
   if(what==='refresh')return render();
   if(what==='today'){S.formVersion=null;S.screen='today';return render();}
+  if(what==='print-diary'){window.print();return;}
+  if(what==='close-problem'){button.closest('details')?.removeAttribute('open');return;}
+  if(what==='diary-quick-complete'){
+    if(S.area!=='deli'||!canWrite())throw new Error('Diary confirmation is not authorised.');
+    const kind=button.dataset.kind,versions=await api(`/areas/deli/checklists/${encodeURIComponent(kind)}`);
+    const version=versions[0];
+    if(!version||version.id!==button.dataset.version)throw new Error('Checklist changed. Reload the diary before confirming.');
+    const questions=version.questions.filter(due);
+    if(!questions.length||questions.some(q=>q.temperature||q.note||q.photo))throw new Error('This checklist requires individual answers; the quick confirmation is unavailable.');
+    const answers=Object.fromEntries(questions.map(q=>[q.id,{answer:'Yes'}]));
+    const saved=await api('/areas/deli/records','POST',{activity:kind,checklist_version_id:version.id,data:{answers},corrective_action:''});
+    message(`${kind==='opening'?'Opening':'Closing'} checks saved at ${ukTime(saved.submitted_at)}.`);
+    return render();
+  }
   if(what==='complete'){
     const area=S.area,kind=button.dataset.kind,versions=await api(`/areas/${encodeURIComponent(area)}/checklists/${kind}`);
     if(area!==S.area)return;
@@ -302,9 +488,10 @@ async function action(button){
   if(what==='task-complete'){S.completeTaskId=button.dataset.id;S.screen='task-complete';return render();}
   if(what==='print'){window.print();return;}
 }
-document.addEventListener('input',event=>{if(event.target.closest('#editor-form'))updateEditor(event.target);});
+document.addEventListener('input',event=>{if(event.target.closest('#editor-form'))updateEditor(event.target);updateDiaryExceptionFields(event.target);});
 document.addEventListener('change',event=>{
   if(event.target.closest('#editor-form'))updateEditor(event.target);
+  updateDiaryExceptionFields(event.target);
   if(event.target.id==='area-select'){
     if(!event.target.value){S.area='';S.editor=null;S.screen='areas';render();}
     else selectArea(event.target.value).catch(err=>message(err.message,true));
@@ -327,6 +514,7 @@ document.addEventListener('submit',async event=>{
     }else if(form.id==='login-form'){
       const logged=await api('/login','POST',{email:form.elements.email.value,password:form.elements.password.value});
       form.elements.password.value='';S.token=logged.token;S.user=logged.user;S.area='';S.screen='areas';
+      if(S.user.areas.length===1){S.area=S.user.areas[0];S.screen='today';}
       const query=new URLSearchParams(location.search), linkedArea=query.get('area'), linkedTask=query.get('task'), linkedChecklist=query.get('checklist');
       if(linkedArea&&S.user.areas.includes(linkedArea)){
         S.area=linkedArea;S.screen='today';
@@ -337,7 +525,25 @@ document.addEventListener('submit',async event=>{
       }
       await render();message('Signed in to the central development server.');
     }else if(form.id==='complete-form')await submitChecklist(form);
-    else if(form.id==='temperature-form'||form.id==='activity-form'){
+    else if(form.id==='diary-signoff-form'){
+      if(S.area!=='deli'||!isManager())throw new Error('Only an authorised Deli manager or owner may sign off.');
+      const saved=await api('/areas/deli/diary-signoffs','POST',{outcome:form.elements.outcome.value,outstanding_issues:form.elements.outstanding_issues.value});
+      await render();message(`Diary review saved by ${S.user.display_name} at ${ukTime(saved.submitted_at)}.`);
+    }else if(form.id==='diary-problem-form'){
+      if(S.area!=='deli'||!canWrite())throw new Error('Problem reporting is not authorised.');
+      const saved=await api('/areas/deli/records','POST',{activity:'diary_problem',data:{problem:form.elements.problem.value,affected:form.elements.affected.value,follow_up:form.elements.follow_up.value,follow_up_status:form.elements.follow_up_status.value},corrective_action:form.elements.action.value});
+      await render();message(`Problem saved at ${ukTime(saved.submitted_at)}.`);
+    }else if(form.classList.contains('temperature-form')){
+      const equipment=S.diaryEquipment.find(x=>x.id===form.dataset.equipment);
+      if(!equipment)throw new Error('Equipment configuration changed. Reload the diary.');
+      const temperature=form.elements.temperature.valueAsNumber;
+      const failed=(equipment.min_c!==null&&temperature<equipment.min_c)||(equipment.max_c!==null&&temperature>equipment.max_c);
+      const data={equipment_id:equipment.id,temperature_c:temperature};
+      const correctiveAction=failed?form.elements.action.value:'';
+      if(failed)data.exception=exceptionData(form);
+      const saved=await api('/areas/deli/records','POST',{activity:'temperature',data,corrective_action:correctiveAction});
+      await render();message(`Temperature reading saved at ${ukTime(saved.submitted_at)}. ${saved.passed?'Within approved limits.':'Exception and corrective action recorded.'}`);
+    }else if(form.id==='temperature-form'||form.id==='activity-form'){
       const temperature=form.id==='temperature-form';
       const payload=temperature?{activity:'temperature',data:{equipment_id:form.elements.equipment.value,temperature_c:form.elements.temperature.valueAsNumber},corrective_action:form.elements.action.value}:{activity:form.elements.activity.value,data:{description:form.elements.description.value,passed:form.elements.passed.value==='yes'},corrective_action:form.elements.action.value};
       const saved=await api(`/areas/${encodeURIComponent(S.area)}/records`,'POST',payload);
@@ -374,6 +580,7 @@ document.addEventListener('submit',async event=>{
     }else if(form.id==='task-complete-form'){
       const payload={passed:form.elements.passed.value==='yes',corrective_action:form.elements.action.value};
       if(form.elements.note)payload.note=form.elements.note.value;if(form.elements.temperature_c)payload.temperature_c=form.elements.temperature_c.valueAsNumber;if(form.elements.photo)payload.photo=await fileData(form.elements.photo.files[0]);
+      if(S.area==='deli'&&!payload.passed)payload.exception=exceptionData(form);
       await api(`/areas/${encodeURIComponent(S.area)}/tasks/${encodeURIComponent(S.completeTaskId)}/complete`,'POST',payload);S.completeTaskId=null;S.screen='today';await render();message('Task completion saved centrally.');
     }else if(form.id==='filter-form'){
       if(form.elements.from.value>form.elements.to.value)throw new Error('From date must not be after To date.');

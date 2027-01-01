@@ -69,6 +69,94 @@ def valid_photo(value):
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
         return False
 
+def valid_diary_exception(value):
+    return (
+        isinstance(value,dict)
+        and set(value)=={'problem','affected','follow_up','follow_up_status'}
+        and string(value.get('problem'),2000)
+        and string(value.get('affected'),1000)
+        and string(value.get('follow_up'),2000)
+        and value.get('follow_up_status') in ('completed','outstanding')
+    )
+
+def required_daily_readings(frequency):
+    """Interpret only explicit daily counts; never guess from an arbitrary frequency label."""
+    if not isinstance(frequency,str): return None
+    value=' '.join(frequency.lower().replace('-', ' ').split())
+    if value in ('daily','once daily','once per day','once a day'): return 1
+    if value in ('twice daily','twice per day','twice a day'): return 2
+    match=re.fullmatch(r'([1-9][0-9]?)\s*(?:times?\s*)?(?:per|a)\s*day',value)
+    if match: return int(match.group(1))
+    match=re.fullmatch(r'([1-9][0-9]?)\s*(?:times?\s*)?daily',value)
+    if match: return int(match.group(1))
+    return None
+
+def diary_signoff_blockers(conn,day):
+    start,end=bounds(day.isoformat(),day.isoformat())
+    blockers=[]
+    for kind in ('opening','closing'):
+        rows=conn.execute(
+            "SELECT passed,data FROM records WHERE area_id='deli' AND activity=? AND submitted_at>=? AND submitted_at<? ORDER BY submitted_at",
+            (kind,start,end),
+        ).fetchall()
+        if not rows:
+            blockers.append(f'{kind.title()} checks not recorded')
+        else:
+            for row in rows:
+                if row['passed']: continue
+                exception=json.loads(row['data']).get('exception')
+                if not isinstance(exception,dict) or exception.get('follow_up_status')!='completed':
+                    blockers.append(f'{kind.title()} checks have an unresolved failed result')
+                    break
+    equipment=conn.execute(
+        'SELECT id,name,min_c,max_c,monitoring_frequency FROM equipment WHERE area_id=? AND active=1 AND (min_c IS NOT NULL OR max_c IS NOT NULL) ORDER BY name',
+        ('deli',),
+    ).fetchall()
+    for item in equipment:
+        needed=required_daily_readings(item['monitoring_frequency'])
+        if needed is None:
+            blockers.append(f'{item["name"]}: monitoring frequency is missing or not an explicit daily count')
+            continue
+        rows=conn.execute(
+            "SELECT passed,data FROM records WHERE area_id='deli' AND activity='temperature' AND equipment_id=? AND submitted_at>=? AND submitted_at<? ORDER BY submitted_at",
+            (item['id'],start,end),
+        ).fetchall()
+        if len(rows)<needed:
+            blockers.append(f'{item["name"]}: {len(rows)} of {needed} required daily readings recorded')
+        for row in rows:
+            if not row['passed']:
+                exception=json.loads(row['data']).get('exception')
+                if not isinstance(exception,dict) or exception.get('follow_up_status')!='completed':
+                    blockers.append(f'{item["name"]}: a temperature exception remains unresolved')
+    from .schedules import task_due
+    for task in conn.execute("SELECT * FROM scheduled_tasks WHERE area_id='deli' AND active=1 AND mandatory=1 ORDER BY title"):
+        if not task_due(task,day): continue
+        completion=conn.execute(
+                'SELECT r.passed,r.data FROM task_completions c JOIN records r ON r.id=c.record_id WHERE c.task_id=? AND c.scheduled_for=? AND r.submitted_at>=? AND r.submitted_at<?',
+                (task['id'],day.isoformat(),start,end),
+        ).fetchone()
+        if completion is None: blockers.append(f'{task["title"]}: mandatory task not completed')
+        elif not completion['passed']:
+            exception=json.loads(completion['data']).get('exception')
+            if not isinstance(exception,dict) or exception.get('follow_up_status')!='completed':
+                blockers.append(f'{task["title"]}: mandatory task has an unresolved failed result')
+    for row in conn.execute(
+        "SELECT activity,passed,data FROM records WHERE area_id='deli' AND submitted_at>=? AND submitted_at<? AND activity IN ('opening','closing','diary_problem','task')",
+        (start,end),
+    ):
+        data=json.loads(row['data'])
+        if row['activity']=='diary_problem' and data.get('follow_up_status')=='outstanding':
+            blockers.append('A reported problem has outstanding follow-up')
+        elif row['activity']=='task' and not row['passed']:
+            exception=data.get('exception')
+            if not isinstance(exception,dict) or exception.get('follow_up_status')!='completed':
+                blockers.append('A scheduled task has an unresolved failed result')
+    for row in conn.execute(
+        "SELECT i.id FROM incidents i JOIN incident_events e ON e.incident_id=i.id WHERE i.area_id='deli' AND e.id=(SELECT MAX(e2.id) FROM incident_events e2 WHERE e2.incident_id=i.id) AND e.status NOT IN ('RESOLVED','CLOSED')",
+    ):
+        blockers.append('An incident remains unresolved')
+    return list(dict.fromkeys(blockers))
+
 @operations.get('/areas/<area>/equipment')
 @auth
 def get_equipment(area):
@@ -313,16 +401,30 @@ def add_record(area):
     if activity in ('opening','closing'):
         version=get_latest(conn,area,activity)
         if version is None or d.get('checklist_version_id')!=version['id']: return fail('Checklist missing or changed; refresh',409)
-        if set(payload)!={'answers'}: return fail('Invalid checklist answers')
+        expected={'answers','exception'} if area=='deli' else {'answers'}
+        if set(payload)-expected or 'answers' not in payload: return fail('Invalid checklist answers')
         result=checklist_result(version,payload['answers'])
         if result is None: return fail('Missing or invalid checklist answers')
+        if area=='deli':
+            if not result and (not valid_diary_exception(payload.get('exception')) or not string(action,2000)): return fail('Problem details and corrective action are required')
+            if result and 'exception' in payload: return fail('Satisfactory checks cannot include problem details')
     elif activity=='temperature':
-        if set(payload)!={'equipment_id','temperature_c'} or not isinstance(payload.get('equipment_id'),str) or not number(payload.get('temperature_c')): return fail('Invalid temperature')
+        allowed_fields={'equipment_id','temperature_c'}|({'exception'} if area=='deli' else set())
+        if set(payload)-allowed_fields or not isinstance(payload.get('equipment_id'),str) or not number(payload.get('temperature_c')): return fail('Invalid temperature')
         equipment=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=? AND active=1',(payload['equipment_id'],area)).fetchone()
         if equipment is None: return fail('Equipment not found',404)
         if equipment['min_c'] is None and equipment['max_c'] is None: return fail('Equipment has no active temperature limits',409)
         temp=payload['temperature_c']; result=(equipment['min_c'] is None or temp>=equipment['min_c']) and (equipment['max_c'] is None or temp<=equipment['max_c'])
+        if area=='deli':
+            if not result and (not valid_diary_exception(payload.get('exception')) or not string(action,2000)): return fail('Problem details and corrective action are required')
+            if result and 'exception' in payload: return fail('Satisfactory readings cannot include problem details')
         payload={**payload,'equipment_name_at_reading':equipment['name'],'limits_at_reading':{'min_c':equipment['min_c'],'max_c':equipment['max_c']},'equipment_config_version_id':equipment['config_version_id']}
+    elif activity=='diary_problem' and area=='deli':
+        if set(payload)!={'problem','affected','follow_up','follow_up_status'} or not valid_diary_exception(payload) or not string(action,2000):
+            return fail('Problem, affected food or equipment, follow-up, and corrective action are required')
+        result=False
+    elif activity=='diary_signoff':
+        return fail('Use the manager diary sign-off operation')
     elif activity in ('cleaning','delivery','cook','cool','reheat','hothold','probe','pest','training'):
         # Generic development adapter: no automatic food-specific rule calculation yet.
         if set(payload)!={'description','passed'} or not string(payload.get('description'),2000) or not isinstance(payload.get('passed'),bool): return fail('Invalid record')
@@ -343,6 +445,38 @@ def add_record(area):
     except Exception: conn.rollback(); raise
     r=conn.execute('SELECT submitted_at FROM records WHERE id=?',(ident,)).fetchone()
     return jsonify({'id':ident,'submitted_at':r['submitted_at'],'passed':result}),201
+
+@operations.post('/areas/<area>/diary-signoffs')
+@auth
+def diary_signoff(area):
+    if area!='deli': return fail('Not found',404)
+    if not allowed(area,manage=True): return fail('Authorised manager or owner required',403)
+    d=body()
+    if set(d)!={'outcome','outstanding_issues'} or d.get('outcome') not in ('satisfactory','outstanding') or not isinstance(d.get('outstanding_issues'),str) or len(d['outstanding_issues'])>2000:
+        return fail('A review outcome and valid outstanding-issues field are required')
+    if d['outcome']=='outstanding' and not string(d['outstanding_issues'],2000):
+        return fail('Describe the outstanding matter')
+    if d['outcome']=='satisfactory' and d['outstanding_issues'].strip():
+        return fail('A satisfactory review cannot include outstanding matters')
+    day=datetime.now(UK).date()
+    conn=db(); start,end=bounds(day.isoformat(),day.isoformat()); conn.execute('BEGIN IMMEDIATE')
+    try:
+        if conn.execute("SELECT 1 FROM records WHERE area_id=? AND activity='diary_signoff' AND submitted_at>=? AND submitted_at<? LIMIT 1",(area,start,end)).fetchone():
+            conn.rollback();return fail('A sign-off already exists for today; add an append-only correction if needed',409)
+        blockers=diary_signoff_blockers(conn,day)
+        if d['outcome']=='satisfactory' and blockers:
+            conn.rollback();return jsonify({'error':'Diary cannot be signed off as satisfactory','blockers':blockers}),409
+        payload={'review_outcome':d['outcome'],'outstanding_issues':d['outstanding_issues'].strip(),'system_blockers':blockers}
+        ident=uid()
+        conn.execute('INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,data) VALUES(?,?,?,?,?,?,?,?)',(ident,area,'diary_signoff',g.user['id'],g.user['display_name'],int(d['outcome']=='satisfactory'),'',dump(payload)))
+        audit(conn,g.user['id'],'diary_signed_off',ident,area,payload)
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback();return fail('A sign-off already exists for today',409)
+    except Exception:
+        conn.rollback();raise
+    row=conn.execute('SELECT submitted_at FROM records WHERE id=?',(ident,)).fetchone()
+    return jsonify({'id':ident,'submitted_at':row['submitted_at'],'passed':d['outcome']=='satisfactory','system_blockers':blockers}),201
 
 def bounds(start,end):
     try:

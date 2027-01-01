@@ -144,21 +144,35 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   async function signIn(role){
     await wait(()=>!!document.querySelector('#login-form'));
     await fill('textbox','Email',role+'@example.test');await fill('textbox','Password',passwords[role]);
-    await click('button','Sign in');await wait(()=>!!document.querySelector('[data-action=select-area]'));
+    await click('button','Sign in');await wait(()=>!!document.querySelector('#area-select')||!!document.querySelector('[data-action=select-area]'));
   }
   async function signOut(){await click('button','Log out');await wait(()=>!!document.querySelector('#login-form'));}
-  async function deli(){await click('button','The Deli Open area →');await wait(()=>document.body.innerText.includes('Assigned task list'));}
-  async function nav(name){await click('link',name);}
+  async function deli(){
+    if(await page.evaluate(()=>document.querySelector('#area-select')?.value!=='deli')
+      &&await page.evaluate(()=>!!document.querySelector('[data-action=select-area]')))await click('button','The Deli Open area →');
+    await wait(()=>document.querySelector('#view h1')?.textContent.trim()==="Today's Diary");
+  }
+  async function nav(name){
+    if(['Report','Records & Reports'].includes(name)){await click('link','Records & Reports');return;}
+    const titles={'Checklists':'Safe methods & checklists','Approvals':'Safety approvals'};
+    await click('link','Administration');
+    await wait(()=>document.querySelector('#view h1')?.textContent.trim()==='Administration');
+    const target=titles[name]||name;
+    await click('link',target);
+  }
   async function chooseResult(value){await page.evaluate(v=>{const s=document.querySelector('[data-answer]');s.value=v;s.dispatchEvent(new Event('change',{bubbles:true}));},value);}
-  async function submitDone(){await click('button','Submit checks');await wait(()=>!document.querySelector('#complete-form')&&document.body.innerText.includes('Assigned task list'));}
+  async function submitDone(){await click('button','Submit checks');await wait(()=>!document.querySelector('#complete-form')&&document.body.innerText.includes('Other checks due today'));}
 
   await page.goto(url);await wait(()=>!!document.querySelector('#login-form'));await signIn('staff');
-  assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('[data-action=select-area]')].map(x=>x.dataset.area)),['deli']);
-  await deli();await click('button','Complete opening checks');await wait(()=>!!document.querySelector('#complete-form'));
-  await chooseResult('No');await click('button','Submit checks');
-  await wait(()=>document.querySelector('#message')?.textContent.includes('Corrective action is required'));
-  await fill('textbox','Corrective action · required for a failed check or out-of-range temperature','Synthetic action one');await submitDone();
-  await click('button','Complete closing checks');await wait(()=>!!document.querySelector('#complete-form'));await chooseResult('Yes');await submitDone();
+  await deli();assert.equal(await page.evaluate(()=>document.querySelector('#area-select')?.value),'deli');
+  await click('button','Record a problem / individual answers');await wait(()=>!!document.querySelector('#complete-form'));
+  await chooseResult('No');
+  await fill('textbox','Immediate corrective action · required for any failed check','Synthetic action one');
+  await fill('textbox','What went wrong? *','Fictional opening check failed.');
+  await fill('textbox','Affected food or equipment (enter “None known” if none) *','Synthetic Deli work area.');
+  await fill('textbox','Follow-up / next step *','Manager recheck completed.');
+  await submitDone();
+  await click('button','Record a problem / individual answers');await wait(()=>!!document.querySelector('#complete-form'));await chooseResult('Yes');await submitDone();
   await signOut();await signIn('manager');await deli();await nav('Tasks');await wait(()=>!!document.querySelector('#task-form'));
   assert.equal(await page.evaluate(()=>document.querySelector('#task-form [name=deadline]').required),false);
   for(const [width,height] of [[1280,900],[768,900],[390,844]])await checkDeadlineClearOfSignInNotification(width,height);
@@ -176,7 +190,7 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   await wait(()=>document.querySelector('#task-form [name=deadline]')?.value==='09:15');
   await fill('textbox','Task title','Synthetic renamed dated task');await click('button','Save task');
   await wait(()=>document.body.innerText.includes('Synthetic renamed dated task')&&document.body.innerText.includes('due 09:15 UK'));
-  await nav('Report');
+  await nav('Records & Reports');
   await wait(()=>document.body.innerText.includes('Synthetic action one'));
   assert.ok((await page.evaluate(()=>document.body.innerText)).includes('Synthetic staff'));
   await nav('Checklists');await wait(()=>!!document.querySelector('[data-action=edit-checklist]'));
@@ -197,11 +211,15 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   await click('button','Approve');
   await wait(()=>document.body.innerText.includes('APPROVED')&&document.querySelectorAll('[data-action=proposal-decision]').length===0);
   assert.match(await page.evaluate(()=>document.querySelector('#message').textContent),/proposal changed.*latest status.*no decision was resubmitted/i);
-  await signOut();await signIn('staff');await deli();await click('button','Complete opening checks');
-  await wait(()=>!!document.querySelector('#complete-form'));await chooseResult('Yes');
-  await fill('spinbutton','Temperature °C · required (acceptable 0 to 5)','8');
-  await fill('textbox','Corrective action · required for a failed check or out-of-range temperature','Synthetic action two');await submitDone();
-  await nav('Checklists');
+  await signOut();await signIn('staff');await deli();
+  await fill('spinbutton','Measured temperature (°C) *','8');
+  await fill('textbox','Immediate corrective action *','Synthetic action two');
+  await fill('textbox','What went wrong? *','Fictional checklist temperature outside limit.');
+  await fill('textbox','Affected food or equipment (enter “None known” if none) *','Synthetic Deli fridge.');
+  await fill('textbox','Follow-up / next step *','Manager recheck completed.');
+  await click('button','Save reading');
+  await wait(()=>[...document.querySelectorAll('.temperature-card p.fail')].some(item=>item.textContent.includes('8 °C')));
+  assert.equal(await page.evaluate(()=>document.querySelector('[data-screen=admin]')),null);
   assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-action=remove-question]').length),0);
   await signOut();await signIn('manager');await deli();await nav('Checklists');await openChecklistEditor();
   await removeQuestion(0);
@@ -225,15 +243,11 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   await signOut();await signIn('reviewer');await deli();await nav('Approvals');
   await wait(()=>document.querySelectorAll('[data-action=proposal-decision][data-decision=approved]').length===1);
   await click('button','Approve');await wait(()=>document.querySelectorAll('[data-action=proposal-decision]').length===0&&document.body.innerText.includes('APPROVED'));
-  await signOut();await signIn('eho');
-  assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('[data-action=select-area]')].map(x=>x.dataset.area)),['deli']);
-  await deli();assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-action=complete]').length),0);
-  await nav('Checklists');await wait(()=>document.querySelectorAll('#view details > summary').length>=4);await assertPublishedChecklistHistory(page);
-  assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-action=edit-checklist]').length),0);
-  assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-action=remove-question]').length),0);
-  await nav('Report');await wait(()=>document.body.innerText.includes('Synthetic action two'));
+  await signOut();await signIn('eho');await deli();
+  assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-action=diary-quick-complete],[data-action=complete]').length),0);
+  await nav('Records & Reports');await wait(()=>document.body.innerText.includes('Synthetic action two'));
   const text=await page.evaluate(()=>document.body.innerText);
-  for(const wanted of ['Synthetic action one','Synthetic action two','Fictional readiness check','Synthetic revised temperature check','Synthetic staff','Checklist version']) assert.ok(text.includes(wanted),wanted);
+  for(const wanted of ['Synthetic action one','Synthetic action two','Fictional readiness check','Synthetic staff','Checklist version']) assert.ok(text.includes(wanted),wanted);
   const pdf=await page.cdp('Page.printToPDF',{printBackground:true});assert.ok(pdf.data.length>1000);
   await signOut();
   return {staff:'undated and dated task edits, checklist completion',manager:'checklist removal proposal, rejection and approval',reviewer:'stale 409 refreshed without resubmission',eho:'read-only UI and printable cross-user report',pdfBytes:Buffer.from(pdf.data,'base64').length};

@@ -1,0 +1,109 @@
+// Browser Use handover for the Deli daily diary; this module does not launch a browser.
+import assert from 'node:assert/strict';
+
+export async function runDeliDiarySmoke({page,passwords,url}) {
+  let clicks=0, fields=0;
+  const started=Date.now();
+  async function wait(fn) {
+    await page.waitFor(fn,null,{timeoutMs:10000});
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  }
+  async function click(role,name) {
+    const matches=(await page.snapshot()).nodes.filter(node=>node.role===role&&node.name===name&&!node.disabled);
+    assert.equal(matches.length,1,`Expected one enabled ${role}: ${name}`);
+    const id=matches[0].id;
+    await page.cdp('DOM.scrollIntoViewIfNeeded',{backendNodeId:id});
+    const bounds=(await page.cdp('DOM.getBoxModel',{backendNodeId:id})).model.content;
+    await page.clickAt((bounds[0]+bounds[2]+bounds[4]+bounds[6])/4,(bounds[1]+bounds[3]+bounds[5]+bounds[7])/4);
+    clicks++;
+  }
+  async function fill(label,value) {
+    const result=await page.evaluate(({label,value})=>{
+      const inputs=[...document.querySelectorAll('input,textarea')].filter(field=>[...(field.labels||[])].some(item=>item.textContent.trim()===label));
+      if(inputs.length!==1||inputs[0].disabled||!inputs[0].getClientRects().length)throw new Error(`Expected one visible enabled field: ${label}`);
+      inputs[0].focus({preventScroll:true});inputs[0].value=value;
+      inputs[0].dispatchEvent(new Event('input',{bubbles:true}));inputs[0].dispatchEvent(new Event('change',{bubbles:true}));
+      return true;
+    },{label,value});
+    assert.equal(result,true);fields++;
+  }
+  async function select(label,value) {
+    await page.evaluate(({label,value})=>{
+      const matches=[...document.querySelectorAll('select')].filter(field=>[...(field.labels||[])].some(item=>item.textContent.trim()===label));
+      if(matches.length!==1||matches[0].disabled||!matches[0].getClientRects().length)throw new Error(`Expected one visible enabled selection: ${label}`);
+      matches[0].value=value;matches[0].dispatchEvent(new Event('change',{bubbles:true}));
+    },{label,value});
+    fields++;
+  }
+  async function signIn(role) {
+    await wait(()=>!!document.querySelector('#login-form'));
+    await fill('Email',`${role}@example.test`);await fill('Password',passwords[role]);
+    await click('button','Sign in');
+    await wait(()=>!!document.querySelector('#area-select')||!!document.querySelector('[data-action=select-area]'));
+  }
+  async function selectDeliIfNeeded() {
+    if(await page.evaluate(()=>document.querySelector('#area-select')?.value!=='deli')
+      &&await page.evaluate(()=>!!document.querySelector('[data-action=select-area]'))){
+      await click('button','The Deli Open area →');
+    }
+    await wait(()=>document.querySelector('#view h1')?.textContent.trim()==="Today's Diary");
+  }
+  async function checkLayout(width,height) {
+    await page.cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<=600});
+    const result=await page.evaluate(()=>{
+      const title=document.querySelector('#view h1')?.getBoundingClientRect();
+      const button=[...document.querySelectorAll('.diary-grid button')].find(item=>item.getClientRects().length)?.getBoundingClientRect();
+      return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,titleVisible:!!title&&title.top>=0&&title.bottom<=innerHeight,buttonVisible:!!button&&button.left>=0&&button.right<=innerWidth};
+    });
+    assert.ok(result.documentWidth<=result.viewport+1,`No horizontal overflow at ${width}px`);
+    assert.equal(result.titleVisible,true,`Diary heading must be visible at ${width}px`);
+    assert.equal(result.buttonVisible,true,`Opening check action must be visible at ${width}px`);
+    return result;
+  }
+
+  await page.goto(url);await signIn('staff');await selectDeliIfNeeded();
+  assert.equal(await page.evaluate(()=>document.querySelector('#area-select')?.value),'deli');
+  assert.ok((await page.evaluate(()=>document.querySelector('#view').innerText)).includes('Synthetic staff'));
+  const layouts=[];
+  for(const [width,height] of [[390,844],[768,900],[1280,900]])layouts.push(await checkLayout(width,height));
+  await page.cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+
+  const diaryStarted=Date.now(),startClicks=clicks,startFields=fields;
+  await click('button','Confirm all opening checks satisfactory');
+  await wait(()=>document.body.innerText.includes('Opening checks')&&document.querySelector('.temperature-form'));
+  await fill('Measured temperature (°C) *','8');
+  await fill('Immediate corrective action *','Synthetic corrective action: isolated the fictional fridge contents.');
+  await fill('What went wrong? *','Fictional temperature above the approved limit.');
+  await fill('Affected food or equipment (enter “None known” if none) *','Synthetic Deli fridge and contents.');
+  await fill('Follow-up / next step *','Manager to verify disposition and recheck.');
+  await click('button','Save reading');
+  await wait(()=>[...document.querySelectorAll('.temperature-card p.fail')].some(item=>item.textContent.includes('8 °C')));
+  await fill('Measured temperature (°C) *','4');
+  await click('button','Save reading');
+  await wait(()=>!document.querySelector('.temperature-form'));
+  await click('button','Confirm all closing checks satisfactory');
+  await wait(()=>document.body.innerText.includes('Manager review'));
+  assert.equal(await page.evaluate(()=>!!document.querySelector('#diary-signoff-form')),false,'Staff must not receive the manager sign-off form.');
+  const routine={clicks:clicks-startClicks,fields:fields-startFields,elapsedMilliseconds:Date.now()-diaryStarted};
+
+  await click('button','Log out');await wait(()=>!!document.querySelector('#login-form'));
+  await signIn('manager');
+  if(await page.evaluate(()=>document.querySelector('#area-select')?.value!=='deli'))await selectDeliIfNeeded();
+  await wait(()=>!!document.querySelector('#diary-signoff-form'));
+  await select('Review outcome','satisfactory');
+  await click('button','Sign off today’s diary');
+  await wait(()=>document.body.innerText.includes('Reviewed — satisfactory'));
+  assert.ok(await page.evaluate(()=>document.body.innerText.includes('Synthetic manager')));
+
+  const printState=await page.evaluate(()=>({
+    printLabel:[...document.querySelectorAll('[data-action=print-diary]')].some(button=>button.textContent.includes('SFBB-aligned diary')),
+    printClass:document.body.classList.contains('deli-diary'),
+    printable:document.querySelector('.diary-print')?.innerText||''
+  }));
+  assert.equal(printState.printLabel,true);
+  assert.equal(printState.printClass,true);
+  for(const text of ['The Deli','Daily food safety diary','Synthetic staff','Synthetic manager','4 °C','8 °C','Fictional temperature above the approved limit','Corrective action','Not an official FSA-issued document'])assert.ok(printState.printable.includes(text),`Printable diary should contain ${text}`);
+  const pdf=await page.cdp('Page.printToPDF',{printBackground:true});
+  assert.ok(pdf.data.length>1000,'Expected a non-empty printable daily diary PDF.');
+  return {routine,layouts,staffDeniedSignoff:true,managerSignedOff:true,printBytes:pdf.data.length,totalElapsedMilliseconds:Date.now()-started};
+}

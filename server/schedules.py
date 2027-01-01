@@ -182,14 +182,21 @@ def complete_task(area,ident):
     if not row or not row['active'] or not task_due(row,today) or is_closed(conn,area,today): return fail('Task not due',404)
     if g.user['role']=='staff' and ((row['assigned_user_id'] and row['assigned_user_id']!=g.user['id']) or (row['assigned_role'] and row['assigned_role']!='staff')): return fail('Forbidden',403)
     d=body(); action=d.get('corrective_action',''); note=d.get('note',''); temp=d.get('temperature_c'); photo=d.get('photo'); passed=d.get('passed')
-    if set(d)-{'passed','corrective_action','note','temperature_c','photo'} or not isinstance(passed,bool) or not isinstance(action,str) or len(action)>2000 or not isinstance(note,str) or len(note)>2000: return fail('Invalid completion')
+    allowed_fields={'passed','corrective_action','note','temperature_c','photo'}|({'exception'} if area=='deli' else set())
+    if set(d)-allowed_fields or not isinstance(passed,bool) or not isinstance(action,str) or len(action)>2000 or not isinstance(note,str) or len(note)>2000: return fail('Invalid completion')
     if row['requires_note'] and not string(note,2000): return fail('Explanatory note is required')
     if row['requires_photo'] and not valid_photo(photo): return fail('Valid photo is required')
     if row['requires_temperature'] and not number(temp): return fail('Temperature is required')
     if temp is not None and not number(temp): return fail('Invalid temperature')
     if temp is not None and ((row['min_c'] is not None and temp<row['min_c']) or (row['max_c'] is not None and temp>row['max_c'])): passed=False
+    exception=d.get('exception')
+    if area=='deli':
+        from .operations import valid_diary_exception
+        if not passed and (not valid_diary_exception(exception) or not string(action,2000)): return fail('Problem details and corrective action are required')
+        if passed and exception is not None: return fail('Satisfactory tasks cannot include problem details')
     if not passed and not string(action,2000): return fail('Corrective action is required')
     snap=serial_task(row); data={'task_snapshot':snap,'scheduled_for':today.isoformat(),'note':note,'temperature_c':temp}
+    if exception is not None: data['exception']=exception
     if photo is not None:
         if not valid_photo(photo): return fail('Invalid photo')
         data['photo']=photo

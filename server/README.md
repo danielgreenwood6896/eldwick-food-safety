@@ -124,3 +124,45 @@ an empty private path, verify integrity and intended contents, then arrange an
 operator-controlled replacement only after validating the host's recovery
 procedure. Neither a host-level cutover nor a disaster-recovery drill was
 performed. Automated testing restored a synthetic record into a new database.
+
+## Job V2-B — Deli digital diary pilot
+
+The central UI now presents a Deli-only **Today's Diary**, **Records & Reports**
+and manager/owner-restricted **Administration** navigation. The daily view uses
+the existing area-scoped records, approved checklist versions, configured
+equipment limits, scheduled-task completions, incident register and audit
+events. Diary entries and manager reviews are append-only central records;
+the employee's original entry is never replaced by sign-off.
+
+The pilot reference set is the FSA's current GOV.UK **Safer food, better
+business for caterers** publication page (publication page dated 29 January
+2020; current linked 100-page PDF download `sfbb-caterers-pack-fixed_0_3.pdf`)
+and the linked **Diary and 4-weekly review** refill PDF
+`sfbb-diary-07-diary-and-4-weekly-review-fixed_0.pdf`. The associated FSA
+overview **Safer food, better business (SFBB)** is dated 5 June 2025 and
+confirms diary pages may be retained electronically or in print.
+
+Sources:
+
+* [FSA: Safer food, better business for caterers](https://www.gov.uk/government/publications/safer-food-better-business-for-caterers)
+* [FSA: Safer food, better business (SFBB), overview and diary guidance](https://www.gov.uk/government/publications/safer-food-better-business-sfbb/safer-food-better-business-sfbb)
+* [FSA: current Diary and 4-weekly review refill PDF](https://assets.publishing.service.gov.uk/media/69b1a57bcdd628b29e349708/sfbb-diary-07-diary-and-4-weekly-review-fixed_0.pdf)
+
+This is an **SFBB-aligned digital diary**, not an official FSA-issued form and
+not a claim that the existing management system is legally sufficient. The
+FSA pack remains the source for the business's safe methods and management
+procedures. The pilot does not add food-specific limits: an authorised business
+manager must approve and maintain Deli equipment limits, monitoring frequency,
+checklist questions, mandatory tasks and corrective-action procedures. The
+diary recognizes only an explicit daily reading count; a missing or ambiguous
+frequency blocks satisfactory sign-off rather than being guessed. Exceptions
+require an explanation, affected food/equipment, immediate corrective action
+and follow-up status. A manager can record an outstanding review, but cannot
+mark unresolved exceptions satisfactory.
+
+The pilot covers The Deli only. It does not implement the Creamery's dairy
+production HACCP controls, manufacturing records, pasteurisation/processing
+controls, or other area diaries. The current pilot has not been validated by a
+local authority or approved for real operational records. Use synthetic data
+only until separate deployment, security, business-approval and operational
+readiness reviews are completed.
