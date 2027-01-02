@@ -11,11 +11,22 @@ from pathlib import Path
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError, VerificationError
-from flask import Flask, g, jsonify, request
+from flask import Flask, current_app, g, jsonify, request
 
 PH = PasswordHasher()
 AREAS = [('bistro-foh','Bistro Front of House'),('bistro-boh','Bistro Back of House'),('deli','The Deli'),('creamery','Eldwick Creamery')]
 ROLES = {'admin','manager','staff','eho'}
+DEMO_GET_ENDPOINTS = {
+    'identity.me',
+    'operations.get_equipment', 'operations.latest_equipment_temperature',
+    'operations.bistro_boh_temperature_slots', 'operations.get_versions',
+    'operations.operational_records', 'operations.list_records',
+    'schedules.today_tasks', 'schedules.area_schedule',
+    'incidents.register', 'archives.list_archives',
+    'accountability.weekly_reviews', 'accountability.four_weekly_reviews',
+    'creamery_batches.get_batch_configuration', 'creamery_batches.list_batches',
+    'creamery_batches.get_batch',
+}
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z')
@@ -75,6 +86,10 @@ def auth(fn):
         if not header.startswith('Bearer ') or len(header)>256: return fail('Authentication required',401)
         row=db().execute('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1 AND (u.expires_at IS NULL OR u.expires_at>?)',(digest(header[7:]),now(),now())).fetchone()
         if row is None: return fail('Authentication required',401)
+        if current_app.config.get('DEMO_READ_ONLY'):
+            if row['role']!='eho': return fail('Forbidden',403)
+            if request.method in ('GET','HEAD'):
+                db().execute('PRAGMA query_only=ON')
         g.user=row
         return fn(*args,**kwargs)
     return wrapped
@@ -90,6 +105,15 @@ def create_app(config=None):
     if config: app.config.update(config)
     path=app.config['DATABASE']
     if not path or not os.path.isabs(path): raise RuntimeError('FOOD_HUB_DB must be an absolute path on a private persistent filesystem')
+    if app.config.get('DEMO_READ_ONLY'):
+        if app.config.get('PRACTICE_FIXTURE_MODE') or app.config.get('PRACTICE_LOGIN_ALIASES'):
+            raise RuntimeError('Demo mode cannot use practice login aliases')
+        try:
+            with sqlite3.connect(Path(path).as_uri()+'?mode=ro', uri=True) as check:
+                marker=check.execute('SELECT marker FROM fictional_demo_marker').fetchall()
+            if marker!=[('fictional-only-v1',)]: raise RuntimeError('Invalid fictional demo database marker')
+        except sqlite3.Error as exc:
+            raise RuntimeError('Demo mode requires a separate fictional demo database') from exc
     conn=sqlite3.connect(path)
     conn.execute('PRAGMA journal_mode=WAL')
     conn.executescript(Path(__file__).with_name('schema.sql').read_text())
@@ -113,6 +137,12 @@ def create_app(config=None):
     def prepare():
         g.app_db=path
         if request.method=='OPTIONS': return ('',204)
+        if app.config.get('DEMO_READ_ONLY') and request.path.startswith('/api/'):
+            permitted = (
+                request.method in ('GET','HEAD') and request.endpoint in DEMO_GET_ENDPOINTS
+                or request.method=='POST' and request.endpoint in ('identity.login','identity.logout')
+            )
+            if not permitted: return fail('Forbidden',403)
     @app.teardown_appcontext
     def close(_error):
         conn=g.pop('db',None)

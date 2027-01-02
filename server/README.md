@@ -42,6 +42,30 @@ For a manual private development instance, set `FOOD_HUB_DB` to an **absolute pa
 
 SQLite WAL requires a suitable local filesystem and a single host. Verify backup, locking, durability and recovery on any chosen platform. WAL is not supported over a network filesystem. A public deployment would need an independently reviewed architecture, reliable private persistence, HTTPS, exact CORS configuration, access control, secret management, secure reset delivery, backups and monitoring. SQLite on ephemeral hosting loses data and is unacceptable. The code currently forces WAL; a hosting provider with a networked filesystem is therefore not a verified match. No paid service has been selected or purchased.
 
+### Isolated read-only demonstration
+
+`python -m server.demo create /private/new-demo-directory` creates a **new**
+owner-only directory and a separate fictional database; it refuses an existing
+directory or a location inside this repository. It creates distinct temporary
+Marlon and Louisa accounts expiring after 24 hours, with random credentials in
+`credentials.json`. `operator.json` is a separate owner-only revocation secret.
+Keep both files and the database private. No real data is imported.
+
+Run `python -m server.demo serve /private/new-demo-directory` to bind only
+`127.0.0.1:18766`. The demo rejects non-demo databases and practice aliases,
+restricts authenticated reads to an explicit endpoint allowlist, makes GET
+connections SQLite query-only, blocks archive downloads and all operational
+writes, and does not expose administration APIs. Login/logout and login
+throttling still update authentication bookkeeping. Existing production and
+practice roles are unchanged.
+
+Revoke either account locally with
+`python -m server.demo revoke /private/new-demo-directory --name Marlon`
+(or `--name Louisa`); active sessions are revoked too. This local HTTP server
+is **not** an external HTTPS demonstration. Do not expose it or share the
+Codespace: an authorised, isolated HTTPS host and secure credential delivery
+remain necessary before external access.
+
 ## Migration outline — not yet a complete tool
 
 1. Preserve the original browser and create a verified offline export; do not clear IndexedDB.

@@ -68,6 +68,8 @@ def login():
         user=conn.execute('SELECT * FROM users WHERE email=? COLLATE NOCASE',(email.strip(),)).fetchone()
         try: ok=PH.verify(user['password_hash'] if user else current_app.config['DUMMY_HASH'],password)
         except (VerificationError,InvalidHashError): ok=False
+    if current_app.config.get('DEMO_READ_ONLY') and user and user['role']!='eho':
+        ok=False
     if not ok or not user or not user['active'] or (user['expires_at'] and user['expires_at']<=now()):
         if attempt and attempt['first_at']>later(-15): count=attempt['count']+1; first=attempt['first_at']
         else: count=1; first=now()
@@ -79,7 +81,7 @@ def login():
     try:
         conn.execute('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',(digest(value),user['id'],expiry)); audit(conn,user['id'],'login',user['id']); conn.commit()
     except Exception: conn.rollback(); raise
-    return jsonify({'token':value,'expires_at':expiry,'user':{'id':user['id'],'display_name':user['display_name'],'role':user['role'],'areas':areas_for(conn,user),'overall_review_officer':overall_officer(conn,user['id'])}})
+    return jsonify({'token':value,'expires_at':expiry,'user':{'id':user['id'],'display_name':user['display_name'],'role':user['role'],'areas':areas_for(conn,user),'overall_review_officer':overall_officer(conn,user['id']),'demo_read_only':bool(current_app.config.get('DEMO_READ_ONLY'))}})
 
 @identity.post('/logout')
 @auth
@@ -94,7 +96,7 @@ def logout():
 @auth
 def me():
     conn=db()
-    return jsonify({'id':g.user['id'],'display_name':g.user['display_name'],'role':g.user['role'],'areas':areas_for(conn,g.user),'overall_review_officer':overall_officer(conn,g.user['id'])})
+    return jsonify({'id':g.user['id'],'display_name':g.user['display_name'],'role':g.user['role'],'areas':areas_for(conn,g.user),'overall_review_officer':overall_officer(conn,g.user['id']),'demo_read_only':bool(current_app.config.get('DEMO_READ_ONLY'))})
 
 @identity.get('/users')
 @auth

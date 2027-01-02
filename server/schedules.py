@@ -4,7 +4,7 @@ import re
 import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 from .core import audit, auth, can_area, db, dump, fail, now, uid
 from .operations import allowed, body, number, string, valid_photo, create_proposal
 
@@ -269,8 +269,9 @@ def area_schedule(area):
 def today_tasks(area):
     if not allowed(area): return fail('Forbidden',403)
     conn=db(); now=datetime.now(timezone.utc); today=now.astimezone(UK).date(); closed=is_closed(conn,area,today); out=[]
-    sync_task_occurrences(conn,area,today)
-    conn.commit()
+    if not current_app.config.get('DEMO_READ_ONLY'):
+        sync_task_occurrences(conn,area,today)
+        conn.commit()
     for row in conn.execute('SELECT * FROM scheduled_tasks WHERE area_id=? ORDER BY sort_order,title',(area,)):
         period=period_bounds_for(row,today)
         occurrence=None

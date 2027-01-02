@@ -27,7 +27,7 @@ async function api(path, method='GET', payload) {
 function chrome() {
   if(!S.user){$('#account').innerHTML='';$('#nav').hidden=true;$('#nav').innerHTML='';return;}
   $('#account').innerHTML=`<div><b>${e(S.user.display_name)}</b><small> · ${e(S.user.role.toUpperCase())}</small></div><label>Area<select id="area-select" aria-label="Operational area"><option value="">Select an area</option>${S.user.areas.map(a=>`<option value="${e(a)}" ${a===S.area?'selected':''}>${e(label(a))}</option>`).join('')}</select></label><button class="btn small" data-action="logout">Log out</button>`;
-  const links=[['today',"Today's Diary"],...(canWrite()?[['record','New record']]:[['checklists','Checklists']]),['records','Records & Reports'],...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer?[['four-weekly-reviews','Four-week review']]:[])];
+  const links=[['today',"Today's Diary"],...(canWrite()?[['record','New record']]:[['checklists','Checklists']]),['records','Records & Reports'],...(S.user.demo_read_only?[['weekly-reviews','Weekly review']]:[]),...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer||S.user.demo_read_only?[['four-weekly-reviews','Four-week review']]:[])];
   $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${(S.screen===id||id==='records'&&S.screen==='report')?'on':''}">${name}</a>`).join('');
 }
 function loginView() {
@@ -72,7 +72,7 @@ function bistroTemperatureTable(slots,equipment,records,lastByEquipment){
       <label class="field"><span>Configured ${e(slot.slot_type)} equipment</span><select name="equipment_id"><option value="">Not linked</option>${choices.map(choice=>`<option value="${e(choice.id)}" ${choice.id===slot.equipment_id?'selected':''}>${e(choice.name)} · ${e(choice.category)}</option>`).join('')}</select></label>
       <label class="checkline"><input type="checkbox" name="confirmed" ${slot.confirmed?'checked':''}>I have confirmed this is the actual unit on the paper table</label>
       <label class="field"><span>Reason for mapping change</span><textarea name="reason" maxlength="2000" required></textarea></label>
-      <button class="btn small" type="submit">Save row mapping</button></form></details>`:'';
+      <button class="btn primary small" type="submit">Save row mapping</button></form></details>`:'';
     const state=slot.confirmed&&item?.active&&item?.config_version_id
       ?`Linked to ${e(item.name)} · approved limits ${item.min_c===null?'—':e(item.min_c)} to ${item.max_c===null?'—':e(item.max_c)} °C`
       :`<span class="warn">${e(slot.label)} · not confirmed</span>`;
@@ -112,7 +112,7 @@ function creameryBatchSection(batches,configs){
     <label class="field"><span>Change reason</span><textarea name="change_note" maxlength="2000" required></textarea></label>
     <button class="btn primary" type="submit">Save new configuration version</button></form></details>`:'';
   const records=batches.length?batches.map(batch=>`<article class="record-entry creamery-batch" id="batch-${e(batch.id)}"><h3>${e(batch.record.product)} · ${e(batch.batch_number)}</h3><p>${e(batch.record.make_date)} · ${e(batch.record.responsible_cheesemaker)} · ${e(batch.record.status)} · Version ${e(batch.version)}</p><p class="muted">Saved by ${e(batch.recorded_by)} at ${e(ukTime(batch.recorded_at))}</p><button class="btn small" type="button" data-action="creamery-batch-history" data-id="${e(batch.id)}">View versions and linked records</button><div class="batch-history-content"></div>
-    ${canWrite()?`<details><summary>Append a corrected batch version</summary><form class="creamery-batch-revision-form" data-batch="${e(batch.id)}" data-base-version="${e(batch.version)}"><label class="field"><span>Full revised record (JSON)</span><textarea name="record" required>${e(JSON.stringify(batch.record,null,2))}</textarea></label><button class="btn small" type="submit">Save new version</button></form></details>`:''}
+    ${canWrite()?`<details><summary>Append a corrected batch version</summary><form class="creamery-batch-revision-form" data-batch="${e(batch.id)}" data-base-version="${e(batch.version)}"><label class="field"><span>Full revised record (JSON)</span><textarea name="record" required>${e(JSON.stringify(batch.record,null,2))}</textarea></label><button class="btn primary small" type="submit">Save new version</button></form></details>`:''}
     <details><summary>Link a makesheet, SFBB or inspection record</summary><form class="creamery-batch-link-form" data-batch="${e(batch.id)}"><label class="field"><span>Link type</span><select name="link_type"><option value="makesheet">Makesheet</option><option value="sfbb_record">SFBB record</option><option value="inspection_record">Inspection record</option></select></label><label class="field"><span>Reference / description</span><input name="reference" maxlength="500" required></label><label class="field"><span>Linked record ID (required for SFBB records; optional for inspection records)</span><input name="linked_record_id" maxlength="200"></label><button class="btn small" type="submit">Add link</button></form></details></article>`).join(''):'<p class="muted">No batch records yet.</p>';
   return `<section class="card creamery-batches"><h2>Makesheet-linked batch records</h2><p>Batch production records are separate from routine daily checks. Measurements and linked SFBB records are recorded once, with server timestamps and named authors.</p>${configForm}${canWrite()?batchDataForm(config):''}<h3>Existing batches</h3>${records}</section>`;
 }
@@ -617,7 +617,7 @@ async function todayView(area) {
 }
 async function render(){
   const gen=++S.generation; chrome(); document.body.classList.toggle('deli-diary',Boolean(S.user&&S.area==='deli'&&S.screen==='today')); if(!S.user){loginView();return;}
-  if(S.screen==='four-weekly-reviews'&&S.user.overall_review_officer){
+  if(S.screen==='four-weekly-reviews'&&(S.user.overall_review_officer||S.user.demo_read_only)){
     $('#view').innerHTML='<section class="card">Loading consolidated review…</section>';
     try {const html=await fourWeeklyReviewView();if(gen===S.generation&&S.user){$('#view').innerHTML=html;addDictationControls();}}
     catch(err){if(gen===S.generation&&S.user)$('#view').innerHTML=`<section class="card"><h1>Unable to load</h1><p class="bad-t">${e(err.message)}</p><button class="btn" data-action="refresh">Try again</button></section>`;message(err.message,true);}
@@ -629,7 +629,7 @@ async function render(){
     let html;
     if(S.screen==='today') html=await todayView(area);
     else if(S.screen==='admin'&&isManager()) html=administrationView();
-    else if(S.screen==='weekly-reviews'&&isManager()) html=await weeklyReviewView(area);
+    else if(S.screen==='weekly-reviews'&&(isManager()||S.user.demo_read_only)) html=await weeklyReviewView(area);
     else if(S.screen==='overall-officers'&&S.user.role==='admin') html=await overallOfficersView();
     else if(S.screen==='checklists') html=await checklistView(area);
     else if(S.screen==='record') html=await recordView(area);
@@ -891,7 +891,7 @@ async function recordsView(area,report){
   ]);
   const versions=[...opening,...closing], query=S.query.trim().toLowerCase();
   const selected=query?records.filter(r=>{const values=detailsOf(r,versions,equipment).filter(x=>!x[2]).flat().join(' ');return [r.activity,r.display_name,r.corrective_action,values,...(r.corrections||[]).map(x=>x.correction+' '+x.reason)].join(' ').toLowerCase().includes(query);}):records;
-  const filter=`<form id="filter-form" class="card no-print"><div class="filters"><label>From<input type="date" name="from" value="${e(S.from)}" required></label><label>To<input type="date" name="to" value="${e(S.to)}" required></label><label>Search records<input type="search" name="query" value="${e(S.query)}" placeholder="Optional text"></label><button class="btn primary" type="submit">Apply filters</button>${report?'<button class="btn" type="button" data-action="print">Print / save PDF</button>':''}<button class="btn" type="button" data-action="generate-pdf">Generate and archive PDF</button></div></form>`;
+  const filter=`<form id="filter-form" class="card no-print"><div class="filters"><label>From<input type="date" name="from" value="${e(S.from)}" required></label><label>To<input type="date" name="to" value="${e(S.to)}" required></label><label>Search records<input type="search" name="query" value="${e(S.query)}" placeholder="Optional text"></label><button class="btn primary" type="submit">Apply filters</button>${report?'<button class="btn" type="button" data-action="print">Print / save PDF</button>':''}${canWrite()?'<button class="btn" type="button" data-action="generate-pdf">Generate and archive PDF</button>':''}</div></form>`;
   const folders=['Daily Diaries','Temperature Logs','Delivery Records','Service Temperature Records','Probe Calibration','Food Waste','Cleaning and Other Checks','Weekly Manager Reviews','Four-weekly Overall Reviews','Exceptions and Corrective Actions'];
   const folderLinks=folders.map(title=>`<li>${e(title)}</li>`).join('');
   const operationalTitles={delivery:'Delivery record',service_temperature:'Service temperature',food_waste:'Food waste',probe_calibration:'Probe calibration',equipment_temperature:'Equipment temperature'};
@@ -900,7 +900,7 @@ async function recordsView(area,report){
     return `<article class="record-entry sfbb-record"><h3>${e(operationalTitles[r.record_type]||r.record_type.replaceAll('_',' '))} · ${r.passed?'Satisfactory':'Exception'}</h3><dl><dt>Date and time</dt><dd>${e(ukTime(r.recorded_at))} UK</dd><dt>Employee</dt><dd>${e(r.display_name)}</dd>${fields.map(([k,v])=>`<dt>${e(k)}</dt><dd>${e(v)}</dd>`).join('')}<dt>Corrective action / follow-up</dt><dd>${e(r.corrective_action||'None required')}</dd></dl></article>`;
   }).join(''):'<p>No operational records for this period.</p>';
   const areaArchives=archivesList.filter(item=>item.area_id===area);
-  const archiveHtml=areaArchives.length?areaArchives.map(item=>`<article class="record-entry"><strong>${e(item.document_type.replaceAll('_',' '))}</strong> · version ${e(item.version)} · ${e(ukTime(item.generated_at))}<br><small>SHA-256 ${e(item.sha256)}</small><br><button class="btn small" data-action="archive-download" data-id="${e(item.id)}">Open / download PDF</button></article>`).join(''):'<p>No archived PDFs yet.</p>';
+  const archiveHtml=areaArchives.length?areaArchives.map(item=>`<article class="record-entry"><strong>${e(item.document_type.replaceAll('_',' '))}</strong> · version ${e(item.version)} · ${e(ukTime(item.generated_at))}<br><small>SHA-256 ${e(item.sha256)}</small>${S.user.demo_read_only?'':`<br><button class="btn small" data-action="archive-download" data-id="${e(item.id)}">Open / download PDF</button>`}</article>`).join(''):'<p>No archived PDFs yet.</p>';
   return `${heading(report?'Inspection report':'Records & Reports','SFBB-aligned digital records — not official FSA-issued forms.')}${filter}<nav class="card sfbb-folder" aria-label="Record sections"><h2>Food safety record folder</h2><ol>${folderLinks}</ol></nav><section class="card"><h2>Private Inspection Folder</h2>${archiveHtml}</section><section class="card report-only"><div class="report-heading"><img src="/central-assets/eldwick-logo.webp" alt=""><div><h1>Eldwick Creamery · Food Safety Hub</h1><p>SFBB-aligned digital record · ${e(label(area))}</p></div></div><p><b>Area:</b> ${e(label(area))} · <b>Period:</b> ${e(S.from)} to ${e(S.to)} (UK)${query?` · <b>Search:</b> ${e(S.query)}`:''}</p><h2>Completed operational records</h2>${operationalHtml}<h2>Daily and existing records</h2><p class="muted">${selected.length} matching record(s). Generated ${e(ukTime(new Date().toISOString()))} UK. Synthetic development data only.</p>${selected.length?selected.map(r=>recordHtml(r,versions,equipment)).join(''):'<p>No records match this selection.</p>'}</section>`;
 }
 // Job 3C: central-only administration. All permissions remain server-enforced.
@@ -993,9 +993,9 @@ async function weeklyReviewView(area){
     <form id="weekly-period-form" class="card no-print">${ffield('week_start','Week starting Monday',S.weeklyPeriodStart,'date','required')}<button class="btn" type="submit">Load week</button></form>
     ${areaReviewSummary(summary)}
     <section class="card"><h2>Review findings</h2>${summary.findings.length?`<ul>${summary.findings.map(x=>`<li>${e(x.kind.replaceAll('_',' '))} · ${e(JSON.stringify(x))}</li>`).join('')}</ul>`:'<p>No incomplete checks, unresolved exceptions, or open incidents identified by the snapshot.</p>'}</section>
-    <form id="weekly-review-form" class="no-print"><section class="card"><h2>Manager review and sign-off</h2><p>Signing records that you reviewed this completed week; it does not mark missing or unresolved work satisfactory.</p><label class="field"><span>Reviewer comments *</span><textarea name="comments" required maxlength="4000"></textarea></label></section>
+    ${S.user.demo_read_only?'':`<form id="weekly-review-form" class="no-print"><section class="card"><h2>Manager review and sign-off</h2><p>Signing records that you reviewed this completed week; it does not mark missing or unresolved work satisfactory.</p><label class="field"><span>Reviewer comments *</span><textarea name="comments" required maxlength="4000"></textarea></label></section>
       ${reviewActionsForm(actions,summary.findings)}
-      <button class="btn primary" type="submit">Save immutable weekly review</button></form>
+      <button class="btn primary" type="submit">Save immutable weekly review</button></form>`}
     ${reviewHistory(result.history)}`;
 }
 async function fourWeeklyReviewView(){
@@ -1010,9 +1010,9 @@ async function fourWeeklyReviewView(){
     ${areas}
     <section class="card"><h2>Overdue weekly reviews</h2>${overdue?`<ul>${overdue}</ul>`:'<p>All weekly reviews in this period are recorded.</p>'}</section>
     <section class="card"><h2>Consolidated findings</h2>${summary.findings.length?`<ul>${summary.findings.map(x=>`<li>${e(x.kind.replaceAll('_',' '))} · ${e(JSON.stringify(x))}</li>`).join('')}</ul>`:'<p>No incomplete or unresolved work was identified by the snapshot.</p>'}</section>
-    <form id="four-weekly-review-form" class="no-print"><section class="card"><h2>Overall review and sign-off</h2><p>Only explicitly authorized Daniel or Laura accounts can submit. This records that the review was completed; it never converts outstanding work into a satisfactory result.</p><label class="field"><span>Reviewer comments *</span><textarea name="comments" required maxlength="4000"></textarea></label></section>
+    ${S.user.demo_read_only?'':`<form id="four-weekly-review-form" class="no-print"><section class="card"><h2>Overall review and sign-off</h2><p>Only explicitly authorized Daniel or Laura accounts can submit. This records that the review was completed; it never converts outstanding work into a satisfactory result.</p><label class="field"><span>Reviewer comments *</span><textarea name="comments" required maxlength="4000"></textarea></label></section>
       ${reviewActionsForm(actions,summary.findings)}
-      <button class="btn primary" type="submit">Save immutable four-week review</button></form>
+      <button class="btn primary" type="submit">Save immutable four-week review</button></form>`}
     ${reviewHistory(result.history)}`;
 }
 async function overallOfficersView(){
@@ -1024,7 +1024,7 @@ async function overallOfficersView(){
 }
 async function incidentView(area){
  const [incidents,equipment]=await Promise.all([api(`/areas/${encodeURIComponent(area)}/incidents`),api(`/areas/${encodeURIComponent(area)}/equipment`)]);
- const items=incidents.map(i=>`<article class="record-entry"><h3>${e(i.category)} · ${e(i.status)}</h3><p>${e(i.description)}</p><p>Reported by ${e(i.reporter_name)} · ${e(ukTime(i.reported_at))} UK</p><p>Affected: ${e(i.affected||'Not specified')} · Action: ${e(i.corrective_action||'None recorded')}</p><details><summary>Follow-up history</summary><ul>${i.history.map(x=>`<li>${e(x.status)} · ${e(x.note)} · ${e(x.actor_name)} · ${e(ukTime(x.created_at))}</li>`).join('')}</ul></details>${isManager()&&i.status!=='CLOSED'?`<form class="incident-followup" data-id="${e(i.id)}"><label class="field"><span>Status</span><select name="status">${['OPEN','UNDER INVESTIGATION','AWAITING ACTION','RESOLVED','CLOSED'].map(x=>opt(x,x,i.status)).join('')}</select></label><label class="field"><span>Follow-up / reason (required)</span><textarea name="note" maxlength="2000" required></textarea></label><button class="btn" type="submit">Save follow-up</button></form>`:''}</article>`).join('');
+ const items=incidents.map(i=>`<article class="record-entry"><h3>${e(i.category)} · ${e(i.status)}</h3><p>${e(i.description)}</p><p>Reported by ${e(i.reporter_name)} · ${e(ukTime(i.reported_at))} UK</p><p>Affected: ${e(i.affected||'Not specified')} · Action: ${e(i.corrective_action||'None recorded')}</p><details><summary>Follow-up history</summary><ul>${i.history.map(x=>`<li>${e(x.status)} · ${e(x.note)} · ${e(x.actor_name)} · ${e(ukTime(x.created_at))}</li>`).join('')}</ul></details>${isManager()&&i.status!=='CLOSED'?`<form class="incident-followup" data-id="${e(i.id)}"><label class="field"><span>Status</span><select name="status">${['OPEN','UNDER INVESTIGATION','AWAITING ACTION','RESOLVED','CLOSED'].map(x=>opt(x,x,i.status)).join('')}</select></label><label class="field"><span>Follow-up / reason (required)</span><textarea name="note" maxlength="2000" required></textarea></label><button class="btn primary" type="submit">Save follow-up</button></form>`:''}</article>`).join('');
  return `${heading('Incident register','Incidents remain visible until a manager resolves and closes them.')}${canWrite()?`<section class="card"><h2>Report an incident</h2><form id="incident-form">${ffield('category','Category','','text','required maxlength="100"')}<label class="field"><span>Description</span><textarea name="description" required maxlength="3000"></textarea></label>${ffield('affected','Affected food or equipment','','text','maxlength="1000"')}<label class="field"><span>Equipment (optional)</span><select name="equipment_id">${opt('','Not applicable','')}${equipment.map(x=>opt(x.id,x.name,'')).join('')}</select></label><label class="field"><span>Immediate corrective action</span><textarea name="action" maxlength="2000"></textarea></label><button class="btn primary" type="submit">Report incident</button></form></section>`:''}<section class="card"><h2>History</h2>${items||'<p>No incidents recorded.</p>'}</section>`;
 }
 async function auditView(area){

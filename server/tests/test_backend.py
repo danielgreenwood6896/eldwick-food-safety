@@ -66,6 +66,49 @@ def test_auth_restrictions_and_cross_site(ctx):
     r=c.get('/api/me',headers={**headers(t['staff']),'Origin':'https://example.test'})
     assert r.headers['Access-Control-Allow-Origin']=='https://example.test'
 
+def test_isolated_demo_mode_read_only_and_revocation(ctx):
+    c=ctx['client']; admin=ctx['admin']; app=ctx['app']
+    identities={}
+    for name in ('Marlon','Louisa'):
+        pw=password()
+        email=name.lower()+'-demo@example.test'
+        created=c.post('/api/users',headers=headers(admin),json={
+            'email':email,'display_name':name+' (demo)','role':'eho',
+            'password':pw,'areas':SITES,'expires_at':future(),
+        })
+        assert created.status_code==201
+        identities[name]={'id':created.json['id'],'email':email,'password':pw}
+    assert identities['Marlon']['password']!=identities['Louisa']['password']
+    app.config['DEMO_READ_ONLY']=True
+    tokens={}
+    for name,identity in identities.items():
+        login=c.post('/api/login',json={'email':identity['email'],'password':identity['password']})
+        assert login.status_code==200
+        tokens[name]=login.json['token']
+        assert login.json['user']['demo_read_only'] is True
+        for area in SITES:
+            for path in ('checklists/opening','checklists/closing','equipment','tasks/today','schedule'):
+                assert c.get(f'/api/areas/{area}/{path}',headers=headers(tokens[name])).status_code==200
+            assert c.get(f'/api/areas/{area}/records?from=2027-01-01&to=2027-01-31',headers=headers(tokens[name])).status_code==200
+            for path in ('records','equipment','tasks','incidents','diary-signoffs','checklists/opening'):
+                assert c.post(f'/api/areas/{area}/{path}',headers=headers(tokens[name]),json={}).status_code==403
+        assert c.get('/api/users',headers=headers(tokens[name])).status_code==403
+        assert c.get('/api/archives/synthetic/download',headers=headers(tokens[name])).status_code==403
+        assert c.post('/api/reset-password',json={}).status_code==403
+    assert c.get('/api/me',headers=headers(admin)).status_code==403
+    assert c.post('/api/login',json={'email':'admin@example.test','password':ctx['admin_password']}).status_code==401
+    limited=ctx['tokens']['eho']
+    assert c.get('/api/areas/deli/weekly-reviews',headers=headers(limited)).status_code==403
+    assert c.get('/api/four-weekly-reviews',headers=headers(limited)).status_code==403
+    for _ in range(5):
+        assert c.post('/api/login',json={'email':identities['Louisa']['email'],'password':'wrong-password'}).status_code==401
+    assert c.post('/api/login',json={'email':identities['Louisa']['email'],'password':'wrong-password'}).status_code==429
+    app.config['DEMO_READ_ONLY']=False
+    assert c.post(f"/api/users/{identities['Marlon']['id']}/deactivate",headers=headers(admin)).status_code==204
+    app.config['DEMO_READ_ONLY']=True
+    assert c.get('/api/me',headers=headers(tokens['Marlon'])).status_code==401
+    assert c.get('/api/me',headers=headers(tokens['Louisa'])).status_code==200
+
 def test_reset_deactivation_and_session_revocation(ctx):
     c=ctx['client']; a=ctx['admin']; u=ctx['users']; t=ctx['tokens']
     assert c.post(f"/api/users/{u['eho']}/reset-token",headers=headers(t['manager'])).status_code==403

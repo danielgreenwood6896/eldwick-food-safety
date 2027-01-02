@@ -5,9 +5,9 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
-from .core import AREAS, audit, auth, db, dump, fail, now, uid
+from .core import AREAS, areas_for, audit, auth, db, dump, fail, now, uid
 from .operations import allowed, body, bounds
 
 accountability = Blueprint('accountability', __name__)
@@ -405,7 +405,8 @@ def _store_review(conn, review_type, review_id, actor, comments, summary, action
 @accountability.route('/areas/<area>/weekly-reviews', methods=['GET', 'POST'])
 @auth
 def weekly_reviews(area):
-    if area not in AREA_NAMES or not allowed(area, manage=True):
+    demo_view = current_app.config.get('DEMO_READ_ONLY') and request.method == 'GET'
+    if area not in AREA_NAMES or not allowed(area, manage=not demo_view):
         return fail('Authorised area manager required', 403)
     conn = db()
     if request.method == 'GET':
@@ -458,7 +459,10 @@ def weekly_reviews(area):
 def four_weekly_reviews():
     conn = db()
     officer = overall_officer(conn, g.user['id'])
-    if not officer:
+    demo_view = current_app.config.get('DEMO_READ_ONLY') and request.method == 'GET'
+    if demo_view and set(areas_for(conn, g.user)) != set(AREA_NAMES):
+        return fail('Access to all areas is required.', 403)
+    if not officer and not demo_view:
         return fail('Only an explicitly authorized Daniel or Laura account may complete the overall review.', 403)
 
     if request.method == 'GET':
@@ -471,7 +475,7 @@ def four_weekly_reviews():
             'SELECT * FROM four_weekly_reviews WHERE period_start=? ORDER BY submitted_at DESC,id DESC LIMIT 100',
             (start.isoformat(),),
         ).fetchall())
-        return jsonify({'summary': summary, 'history': history, 'officer_name': officer})
+        return jsonify({'summary': summary, 'history': history, 'officer_name': officer or 'Read-only demonstration'})
 
     data = body()
     validated = _validate_submission(data, 'period_start')
