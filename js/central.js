@@ -34,7 +34,7 @@ function loginView() {
   $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="text" inputmode="email" placeholder="Email or practice username" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p><details><summary>Set or reset your password</summary><p>Use the single-use token issued by an authorised administrator.</p><form id="reset-password-form"><label class="field"><span>Reset token</span><input name="token" type="password" autocomplete="off" required></label><label class="field"><span>New password (at least 12 characters)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button class="btn" type="submit">Set password</button></form></details></section>`;
   fetch('/api/practice-accounts',{headers:{Accept:'application/json'},cache:'no-store'}).then(r=>r.ok?r.json():null).then(accounts=>{
     if(!Array.isArray(accounts)||!accounts.length)return;
-    $('#view').innerHTML=`<section class="card narrow hero practice-login"><p class="eyebrow">FICTIONAL PRACTICE MODE</p><h1>Staff selection</h1><p>Choose a fictional demonstration identity, then enter its numeric PIN.</p><form id="practice-pin-form" data-practice="true"><div class="practice-accounts">${accounts.map(account=>`<button type="button" class="practice-account" data-practice-name="${e(account.name)}"><strong>${e(account.name)}</strong><small>Fictional ${e(account.role)}</small></button>`).join('')}</div><div class="pin-display" aria-live="polite"><span id="selected-practice-name">Choose a staff member</span><output id="practice-pin" aria-label="PIN">••••</output></div><div class="pin-keypad" aria-label="Numeric PIN keypad">${['1','2','3','4','5','6','7','8','9','Clear','0','Back'].map(key=>`<button type="button" data-pin-key="${e(key)}">${e(key)}</button>`).join('')}</div><button class="btn primary" type="submit" id="practice-sign-in" disabled>Sign in</button></form><p class="muted">Demonstration only. The shared PIN is not valid outside isolated practice mode.</p></section>`;
+    $('#view').innerHTML=`<section class="card narrow hero practice-login"><p class="eyebrow">FICTIONAL PRACTICE MODE</p><h1>Staff sign in</h1><form id="practice-pin-form" data-practice="true"><label class="field"><span>Find staff member</span><input id="practice-search" type="search" placeholder="Search staff" autocomplete="off"></label><div class="practice-accounts" aria-label="Fictional staff members">${accounts.map(account=>`<button type="button" class="practice-account" data-practice-name="${e(account.name)}"><strong>${e(account.name)}</strong><small>${e(account.role)}</small></button>`).join('')}</div><label class="field pin-field"><span id="selected-practice-name">Choose a staff member</span><input id="practice-pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" minlength="4" autocomplete="one-time-code" aria-label="Four-digit PIN" disabled></label></form><p class="muted">Demonstration only. PINs are masked and never logged.</p></section>`;
   }).catch(()=>{});
 }
 function areasView(){return `<section class="intro"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Choose your area</h1><p>Only areas authorised to your account are listed.</p></section><div class="site-grid">${S.user.areas.map(a=>`<button class="site-card" data-action="select-area" data-area="${e(a)}"><strong>${e(label(a))}</strong><span>Open area →</span></button>`).join('')||'<p>No areas are assigned to this account.</p>'}</div>`;}
@@ -1216,19 +1216,9 @@ document.addEventListener('click',async event=>{
     S.practiceName=practice.dataset.practiceName;
     S.practicePin='';
     document.querySelectorAll('.practice-account').forEach(button=>button.classList.toggle('selected',button===practice));
-    $('#selected-practice-name').textContent=`${S.practiceName} · fictional demonstration identity`;
-    $('#practice-pin').textContent='••••';
-    $('#practice-sign-in').disabled=true;
-    return;
-  }
-  const pinKey=event.target.closest('[data-pin-key]');
-  if(pinKey){
-    const key=pinKey.dataset.pinKey;
-    if(key==='Clear')S.practicePin='';
-    else if(key==='Back')S.practicePin=S.practicePin.slice(0,-1);
-    else if(/^\d$/.test(key)&&S.practicePin.length<4)S.practicePin+=key;
-    $('#practice-pin').textContent=S.practicePin.padEnd(4,'•');
-    $('#practice-sign-in').disabled=!S.practiceName||S.practicePin.length!==4;
+    $('#selected-practice-name').textContent=`${S.practiceName} · fictional identity`;
+    const pin=$('#practice-pin');
+    pin.value='';pin.disabled=false;pin.focus();
     return;
   }
   const temperatureStep=event.target.closest('[data-temperature-step]');
@@ -1240,6 +1230,37 @@ document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-action]');if(!button)return;
   button.disabled=true;try{await action(button);}catch(err){message(err.message,true);}finally{button.disabled=false;}
 });
+document.addEventListener('input',event=>{
+  if(event.target.id==='practice-search'){
+    const query=event.target.value.trim().toLowerCase();
+    document.querySelectorAll('.practice-account').forEach(button=>{
+      button.hidden=!button.textContent.toLowerCase().includes(query);
+    });
+  }
+  if(event.target.id==='practice-pin'){
+    const digits=event.target.value.replace(/\D/g,'').slice(0,4);
+    event.target.value=digits;
+    S.practicePin=digits;
+    if(digits.length===4)submitPracticeLogin();
+  }
+});
+async function submitPracticeLogin(){
+  const form=$('#practice-pin-form');
+  if(!form||form.dataset.submitting==='true'||!S.practiceName||S.practicePin.length!==4)return;
+  form.dataset.submitting='true';
+  const pin=$('#practice-pin');pin.disabled=true;
+  try{
+    const logged=await api('/login','POST',{email:S.practiceName,password:S.practicePin});
+    S.practicePin='';pin.value='';S.token=logged.token;S.user=logged.user;S.area='';
+    S.screen=S.user.areas.length===1?'today':'areas';
+    if(S.user.areas.length===1)S.area=S.user.areas[0];
+    await render();message(`Signed in as fictional ${S.user.display_name}.`);
+  }catch(error){
+    S.practicePin='';pin.value='';pin.disabled=false;pin.focus();
+    form.dataset.submitting='false';
+    message(error.status===429?'Too many attempts. Wait before retrying.':'PIN not accepted. Try again.',true);
+  }
+}
 document.addEventListener('submit',async event=>{
   const form=event.target;event.preventDefault();
   if(form.classList.contains('checklist-entry-form')){
@@ -1249,13 +1270,7 @@ document.addEventListener('submit',async event=>{
   const button=form.querySelector('[type="submit"]');if(button)button.disabled=true;
   try {
     if(form.id==='practice-pin-form'){
-      if(!S.practiceName||S.practicePin.length!==4)throw new Error('Choose a fictional staff member and enter the four-digit PIN.');
-      const logged=await api('/login','POST',{email:S.practiceName,password:S.practicePin});
-      S.practicePin='';
-      form.reset();S.token=logged.token;S.user=logged.user;S.area='';
-      S.screen=S.user.areas.length===1?'today':'areas';
-      if(S.user.areas.length===1)S.area=S.user.areas[0];
-      await render();message(`Signed in as fictional ${S.user.display_name}.`);
+      await submitPracticeLogin();
     }else if(form.id==='incident-form'){
       await api(`/areas/${encodeURIComponent(S.area)}/incidents`,'POST',{category:form.elements.category.value,description:form.elements.description.value,affected:form.elements.affected.value,equipment_id:form.elements.equipment_id.value||null,corrective_action:form.elements.action.value});await render();message('Incident reported.');
     }else if(form.classList.contains('incident-followup')){

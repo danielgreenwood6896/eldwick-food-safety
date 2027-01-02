@@ -64,12 +64,28 @@ test('task form keeps deadlines optional and scrolls focused controls clear of n
   assert.doesNotMatch(smoke,/page\.cdp\('DOM\.focus'/,'Smoke form interactions must avoid the failing CDP focus command.');
 });
 
+test('practice login uses compact masked PIN with automatic submission and duplicate protection',async()=>{
+  const [script,styles]=await Promise.all([
+    readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
+    readFile(new URL('../../css/central.css',import.meta.url),'utf8')
+  ]);
+  assert.match(script,/id="practice-search" type="search"/);
+  assert.match(script,/type="password" inputmode="numeric" pattern="\[0-9\]\{4\}" maxlength="4"/);
+  assert.match(script,/if\(digits\.length===4\)submitPracticeLogin\(\)/);
+  assert.match(script,/form\.dataset\.submitting==='true'/);
+  assert.match(script,/S\.practicePin='';pin\.value='';pin\.disabled=false;pin\.focus\(\)/);
+  assert.match(styles,/\.practice-accounts\{[^}]*max-height:132px[^}]*overflow-y:auto/);
+  assert.doesNotMatch(script,/data-pin-key/);
+  assert.doesNotMatch(script,/console\.(log|info|debug).*practicePin/i);
+});
+
 test('daily checklists use one inline completion form with opt-in exception details',async()=>{
   const [script,smoke]=await Promise.all([
     readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
     readFile(new URL('./central_deli_diary_smoke.mjs',import.meta.url),'utf8')
   ]);
-  assert.match(script,/type="checkbox" data-answer/);
+  assert.match(script,/data-action="checklist-toggle-complete"/);
+  assert.match(script,/data-action="checklist-mark-all"/);
   assert.match(script,/class="diary-exception-fields" hidden/);
   assert.match(script,/name="report_problem">Report a Problem/);
   assert.match(script,/>Complete Checks<\/button>/);
@@ -78,6 +94,19 @@ test('daily checklists use one inline completion form with opt-in exception deta
   assert.match(script,/setExceptionVisibility\(event\.target\.form,event\.target\.checked\)/);
   assert.match(smoke,/completeChecklist\('opening'\)/);
   assert.match(smoke,/completeChecklist\('closing'\)/);
+});
+
+test('mobile shell has a compact sticky header and non-clipped navigation',async()=>{
+  const [appStyles,centralStyles]=await Promise.all([
+    readFile(new URL('../../css/app.css',import.meta.url),'utf8'),
+    readFile(new URL('../../css/central.css',import.meta.url),'utf8')
+  ]);
+  assert.match(appStyles,/header\{position:sticky;top:0;z-index:10;min-height:64px/);
+  assert.match(appStyles,/nav\{top:64px\}/);
+  assert.match(appStyles,/padding:10px 10px 44px/);
+  assert.match(appStyles,/nav a\{[^}]*overflow:hidden;text-overflow:ellipsis;white-space:nowrap/);
+  assert.match(appStyles,/--brand:#25a9b2/);
+  assert.match(centralStyles,/\.practice-login\{[^}]*height:calc\(100dvh - 112px\)/);
 });
 
 test('completed checklist answers are readable to staff with technical details restricted to managers',async()=>{
