@@ -35,6 +35,33 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
     },{label,value});
     fields++;
   }
+  async function markChecklist(kind) {
+    await page.evaluate(kind=>{
+      const form=document.querySelector(`.checklist-entry-form[data-kind="${kind}"]`);
+      const required=form?.querySelector('[data-mandatory=true]');
+      if(!required)throw new Error(`Expected a required ${kind} check`);
+      required.checked=true;required.dispatchEvent(new Event('change',{bubbles:true}));
+    },kind);
+    fields++;
+  }
+  async function measureChecklist(kind,value) {
+    await page.evaluate(({kind,value})=>{
+      const field=document.querySelector(`.checklist-entry-form[data-kind="${kind}"] [data-temperature]`);
+      if(!field)throw new Error(`Expected a required ${kind} measurement`);
+      field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
+    },{kind,value});
+    fields++;
+  }
+  async function completeChecklist(kind) {
+    const bounds=await page.evaluate(kind=>{
+      const button=document.querySelector(`.checklist-entry-form[data-kind="${kind}"] [type=submit]`);
+      const rect=button?.getBoundingClientRect();
+      if(!rect||!button.getClientRects().length)throw new Error(`Expected a visible ${kind} Complete Checks button`);
+      return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+    },kind);
+    await page.clickAt(bounds.x,bounds.y);clicks++;
+    await wait(()=>!document.querySelector(`.checklist-entry-form[data-kind="${kind}"]`));
+  }
   async function signIn(role) {
     await wait(()=>!!document.querySelector('#login-form'));
     await fill('Email',`${role}@example.test`);await fill('Password',passwords[role]);
@@ -69,9 +96,11 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
   await page.cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
 
   const diaryStarted=Date.now(),startClicks=clicks,startFields=fields;
-  await click('button','Confirm all opening checks satisfactory');
+  assert.equal(await page.evaluate(()=>document.querySelectorAll('.checklist-entry-form .diary-exception-fields[hidden]').length),2);
+  await markChecklist('opening');await measureChecklist('opening','4');await completeChecklist('opening');
   await wait(()=>document.body.innerText.includes('Opening checks')&&document.querySelector('.temperature-form'));
   await fill('Measured temperature (°C) *','8');
+  await page.evaluate(()=>{const input=document.querySelector('.temperature-form [name=report_problem]');input.checked=true;input.dispatchEvent(new Event('change',{bubbles:true}));});
   await fill('Immediate corrective action *','Synthetic corrective action: isolated the fictional fridge contents.');
   await fill('What went wrong? *','Fictional temperature above the approved limit.');
   await fill('Affected food or equipment (enter “None known” if none) *','Synthetic Deli fridge and contents.');
@@ -81,7 +110,7 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
   await fill('Measured temperature (°C) *','4');
   await click('button','Save reading');
   await wait(()=>!document.querySelector('.temperature-form'));
-  await click('button','Confirm all closing checks satisfactory');
+  await markChecklist('closing');await measureChecklist('closing','4');await completeChecklist('closing');
   await wait(()=>document.body.innerText.includes('Manager review'));
   assert.equal(await page.evaluate(()=>!!document.querySelector('#diary-signoff-form')),false,'Staff must not receive the manager sign-off form.');
   const routine={clicks:clicks-startClicks,fields:fields-startFields,elapsedMilliseconds:Date.now()-diaryStarted};

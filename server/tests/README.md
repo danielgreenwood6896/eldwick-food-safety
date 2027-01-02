@@ -18,12 +18,13 @@ It binds only to `127.0.0.1:18765`, creates a disposable synthetic SQLite databa
 
 The browser smoke signs in as separate synthetic roles, checks undated and explicitly dated task creation/editing, verifies that the deliberately invalid deadline receives focus and stays visible at desktop, tablet and phone viewport widths, submits failed and successful checks, removes a mandatory checklist question through rejection and independent approval, exercises a stale approval control after another authorised reviewer has resolved it, checks EHO history and read-only restrictions, and creates a print PDF in browser memory. The stale UI path uses the second synthetic owner credential to resolve the proposal while the reviewer page remains open; it does not open a second browser tab. Server-side concurrent-decision tests separately check duplicate prevention and superseded proposals. The browser-independent smoke assertion tests run with `node --test server/tests/central_ui_smoke.test.mjs`. Server-side authorisation is tested separately by pytest. It does not test physical phones, backups, long-lived sessions or production security.
 
-For the V2-B Deli pilot, use the same fixture and call
+For the Deli daily diary, use the same fixture and call
 `runDeliDiarySmoke({page, passwords, url})` from
-`central_deli_diary_smoke.mjs`. It exercises one-tap opening/closing
-confirmations, a real-value in-range reading, an out-of-range reading with
-corrective action and follow-up, staff sign-off denial, manager sign-off and
-PDF generation from original records. It returns automation-observed click,
+`central_deli_diary_smoke.mjs`. It exercises inline opening/closing checklists,
+one completion action per list, hidden-until-selected problem details, a
+real-value in-range reading, an out-of-range reading with corrective action
+and follow-up, staff sign-off denial, manager sign-off and PDF generation from
+original records. It returns automation-observed click,
 field and elapsed-time counts; these are not a substitute for timing a person
 using a physical phone, and do not by themselves establish the 1–2 minute
 usability target. The pilot smoke also does not replace independent review of

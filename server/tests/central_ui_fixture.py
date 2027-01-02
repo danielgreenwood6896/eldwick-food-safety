@@ -51,7 +51,7 @@ if not args.reuse_existing:
  manager_email=aliases['manager']['email'] if args.enable_practice_logins else 'manager@example.test'
  manager_token=c.post('/api/login',json={'email':manager_email,'password':pw['manager']}).json['token']
  manager_hdr={'Authorization':'Bearer '+manager_token}
- q={'id':'synthetic-q1','text':'Fictional readiness check','instructions':'Synthetic only','active':True,'mandatory':True,'recurrence':'daily','temperature':False,'note':False,'photo':False,'min':None,'max':None}
+ q={'id':'synthetic-q1','text':'Fictional readiness check','instructions':'Synthetic only','active':True,'mandatory':True,'recurrence':'daily','temperature':True,'note':False,'photo':False,'min':0,'max':5}
  optional_q={**q,'id':'synthetic-optional-q','text':'Fictional optional readiness note','mandatory':False}
  for area in ['deli','bistro-foh']:
   for kind in ['opening','closing']:

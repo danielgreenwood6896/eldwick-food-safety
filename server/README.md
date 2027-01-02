@@ -167,6 +167,26 @@ local authority or approved for real operational records. Use synthetic data
 only until separate deployment, security, business-approval and operational
 readiness reviews are completed.
 
+## V2-E daily staff checklist workflow
+
+Opening and closing checks appear inline in Today's Diary as checklist items;
+each list has one **Complete Checks** action. Approved temperature questions
+still require an actual measurement in that same form. Satisfactory checks do
+not ask for a general comment. Selecting **Report a Problem** reveals the
+problem, affected item, corrective-action and follow-up fields. Failed checks
+cannot be submitted without the required exception information and corrective
+action. Microphone dictation is optional; recognized text is inserted into the
+editable field for review, and typing remains available when speech recognition
+is unavailable. Browser speech recognition may use the browser provider, so
+the UI discloses that before starting it.
+
+Submissions use the existing immutable area record, retaining the authenticated
+staff identity, server timestamp, area and checklist-version reference. Daily
+diary and reports read that record rather than creating a second checklist
+record. Equipment monitoring readings remain their own configured records.
+Staff-side screens do not expose administration; backend role and area guards
+remain authoritative.
+
 ## V2 accountability reviews
 
 The central development server separates accountability into three levels:

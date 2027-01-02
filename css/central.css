@@ -15,6 +15,13 @@
 .diary-question-preview{padding-left:22px}
 .diary-question-preview li{margin:6px 0}
 .diary-entry-form{margin-top:12px}
+.checklist-entry-form{margin-top:14px}
+.checklist-item{min-width:0;border:1px solid var(--line);border-radius:8px;padding:12px;margin:12px 0}
+.checklist-item legend{padding:0 4px;max-width:100%;overflow-wrap:anywhere}
+.checklist-item .checkline,.problem-toggle{display:flex;align-items:flex-start;gap:10px}
+.checklist-item .checkline input,.problem-toggle input{flex:0 0 auto;margin-top:.25em}
+.checklist-submit{width:100%;margin-top:14px}
+.checklist-entry-form .diary-exception-fields:not([hidden]){border-left:4px solid #9b2929;padding:10px 14px;margin:12px 0;background:#fff7f7}
 .diary-entry-form .field{margin:10px 0}
 .temperature-exception{border-left:4px solid #9b2929;padding:10px 14px;margin:12px 0;background:#fff7f7}
 .diary-problem>summary{cursor:pointer;list-style:none}
@@ -33,6 +40,7 @@
 .admin-link{display:flex;justify-content:space-between;align-items:center;gap:10px;border:1px solid var(--line);border-radius:9px;padding:14px;text-decoration:none}
 .admin-back{margin:0 0 10px}
 @media(max-width:680px){.diary-grid{grid-template-columns:1fr}.diary-print-header{display:block}.diary-watermark{text-align:left;margin-top:12px}}
+@media(max-width:600px){.checklist-submit{min-height:48px}.checklist-item{padding:10px}}
 .practice-accounts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
 .practice-account{border:1px solid var(--line);border-radius:10px;background:#fff;padding:14px;text-align:left}
 .practice-account.selected{border:3px solid #38585b;background:#eef5f4}

@@ -64,6 +64,22 @@ test('task form keeps deadlines optional and scrolls focused controls clear of n
   assert.doesNotMatch(smoke,/page\.cdp\('DOM\.focus'/,'Smoke form interactions must avoid the failing CDP focus command.');
 });
 
+test('daily checklists use one inline completion form with opt-in exception details',async()=>{
+  const [script,smoke]=await Promise.all([
+    readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
+    readFile(new URL('./central_deli_diary_smoke.mjs',import.meta.url),'utf8')
+  ]);
+  assert.match(script,/type="checkbox" data-answer/);
+  assert.match(script,/class="diary-exception-fields" hidden/);
+  assert.match(script,/name="report_problem">Report a Problem/);
+  assert.match(script,/>Complete Checks<\/button>/);
+  assert.match(script,/Measured temperature \(°C\) · required/);
+  assert.match(script,/review or edit it before submitting/);
+  assert.match(script,/setExceptionVisibility\(event\.target\.form,event\.target\.checked\)/);
+  assert.match(smoke,/completeChecklist\('opening'\)/);
+  assert.match(smoke,/completeChecklist\('closing'\)/);
+});
+
 test('smoke covers safe question removal and stale proposal refresh',async()=>{
   const [script,smoke]=await Promise.all([
     readFile(new URL('../../js/central.js',import.meta.url),'utf8'),

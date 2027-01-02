@@ -160,19 +160,49 @@ export async function runCentralUiSmoke({page, passwords, url}) {
     const target=titles[name]||name;
     await click('link',target);
   }
-  async function chooseResult(value){await page.evaluate(v=>{const s=document.querySelector('[data-answer]');s.value=v;s.dispatchEvent(new Event('change',{bubbles:true}));},value);}
-  async function submitDone(){await click('button','Submit checks');await wait(()=>!document.querySelector('#complete-form')&&document.body.innerText.includes('Other checks due today'));}
+  async function markChecklist(kind,checked){
+    await page.evaluate(({kind,checked})=>{
+      const form=document.querySelector(`.checklist-entry-form[data-kind="${kind}"]`);
+      const field=form?.querySelector('[data-answer]');
+      if(!field)throw new Error(`Missing ${kind} checklist`);
+      field.checked=checked;field.dispatchEvent(new Event('change',{bubbles:true}));
+    },{kind,checked});
+  }
+  async function reportChecklistProblem(kind){
+    await page.evaluate(kind=>{
+      const input=document.querySelector(`.checklist-entry-form[data-kind="${kind}"] [name=report_problem]`);
+      if(!input)throw new Error(`Missing ${kind} problem option`);
+      input.checked=true;input.dispatchEvent(new Event('change',{bubbles:true}));
+    },kind);
+  }
+  async function measureChecklist(kind,value){
+    await page.evaluate(({kind,value})=>{
+      const field=document.querySelector(`.checklist-entry-form[data-kind="${kind}"] [data-temperature]`);
+      if(!field)throw new Error(`Missing required ${kind} measurement`);
+      field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
+    },{kind,value});
+  }
+  async function submitDone(kind){
+    const bounds=await page.evaluate(kind=>{
+      const button=document.querySelector(`.checklist-entry-form[data-kind="${kind}"] [type=submit]`);
+      const rect=button?.getBoundingClientRect();
+      if(!rect||!button.getClientRects().length)throw new Error(`Missing visible ${kind} Complete Checks button`);
+      return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+    },kind);
+    await page.clickAt(bounds.x,bounds.y);
+    await wait(()=>!document.querySelector(`.checklist-entry-form[data-kind="${kind}"]`));
+  }
 
   await page.goto(url);await wait(()=>!!document.querySelector('#login-form'));await signIn('staff');
   await deli();assert.equal(await page.evaluate(()=>document.querySelector('#area-select')?.value),'deli');
-  await click('button','Record a problem / individual answers');await wait(()=>!!document.querySelector('#complete-form'));
-  await chooseResult('No');
-  await fill('textbox','Immediate corrective action · required for any failed check','Synthetic action one');
+  assert.equal(await page.evaluate(()=>document.querySelector('.checklist-entry-form .diary-exception-fields').hidden),true);
+  await markChecklist('opening',false);await measureChecklist('opening','4');await reportChecklistProblem('opening');
+  await fill('textbox','Immediate corrective action *','Synthetic action one');
   await fill('textbox','What went wrong? *','Fictional opening check failed.');
   await fill('textbox','Affected food or equipment (enter “None known” if none) *','Synthetic Deli work area.');
   await fill('textbox','Follow-up / next step *','Manager recheck completed.');
-  await submitDone();
-  await click('button','Record a problem / individual answers');await wait(()=>!!document.querySelector('#complete-form'));await chooseResult('Yes');await submitDone();
+  await submitDone('opening');
+  await markChecklist('closing',true);await measureChecklist('closing','4');await submitDone('closing');
   await signOut();await signIn('manager');await deli();await nav('Tasks');await wait(()=>!!document.querySelector('#task-form'));
   assert.equal(await page.evaluate(()=>document.querySelector('#task-form [name=deadline]').required),false);
   for(const [width,height] of [[1280,900],[768,900],[390,844]])await checkDeadlineClearOfSignInNotification(width,height);
@@ -213,6 +243,7 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   assert.match(await page.evaluate(()=>document.querySelector('#message').textContent),/proposal changed.*latest status.*no decision was resubmitted/i);
   await signOut();await signIn('staff');await deli();
   await fill('spinbutton','Measured temperature (°C) *','8');
+  await page.evaluate(()=>{const input=document.querySelector('.temperature-form [name=report_problem]');input.checked=true;input.dispatchEvent(new Event('change',{bubbles:true}));});
   await fill('textbox','Immediate corrective action *','Synthetic action two');
   await fill('textbox','What went wrong? *','Fictional checklist temperature outside limit.');
   await fill('textbox','Affected food or equipment (enter “None known” if none) *','Synthetic Deli fridge.');
@@ -244,7 +275,7 @@ export async function runCentralUiSmoke({page, passwords, url}) {
   await wait(()=>document.querySelectorAll('[data-action=proposal-decision][data-decision=approved]').length===1);
   await click('button','Approve');await wait(()=>document.querySelectorAll('[data-action=proposal-decision]').length===0&&document.body.innerText.includes('APPROVED'));
   await signOut();await signIn('eho');await deli();
-  assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-action=diary-quick-complete],[data-action=complete]').length),0);
+  assert.equal(await page.evaluate(()=>document.querySelectorAll('.checklist-entry-form').length),0);
   await nav('Records & Reports');await wait(()=>document.body.innerText.includes('Synthetic action two'));
   const text=await page.evaluate(()=>document.body.innerText);
   for(const wanted of ['Synthetic action one','Synthetic action two','Fictional readiness check','Synthetic staff','Checklist version']) assert.ok(text.includes(wanted),wanted);

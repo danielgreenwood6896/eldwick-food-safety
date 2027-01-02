@@ -437,13 +437,17 @@ def add_record(area):
     if activity in ('opening','closing'):
         version=get_latest(conn,area,activity)
         if version is None or d.get('checklist_version_id')!=version['id']: return fail('Checklist missing or changed; refresh',409)
-        expected={'answers','exception'} if area=='deli' else {'answers'}
+        expected={'answers','exception'}
         if set(payload)-expected or 'answers' not in payload: return fail('Invalid checklist answers')
         result=checklist_result(version,payload['answers'])
         if result is None: return fail('Missing or invalid checklist answers')
+        if 'exception' in payload and not valid_diary_exception(payload['exception']):
+            return fail('Invalid problem details')
         if area=='deli':
             if not result and (not valid_diary_exception(payload.get('exception')) or not string(action,2000)): return fail('Problem details and corrective action are required')
             if result and 'exception' in payload: return fail('Satisfactory checks cannot include problem details')
+        elif result and 'exception' in payload:
+            return fail('Satisfactory checks cannot include problem details')
     elif activity=='temperature':
         allowed_fields={'equipment_id','temperature_c'}|({'exception'} if area=='deli' else set())
         if set(payload)-allowed_fields or not isinstance(payload.get('equipment_id'),str) or not number(payload.get('temperature_c')): return fail('Invalid temperature')

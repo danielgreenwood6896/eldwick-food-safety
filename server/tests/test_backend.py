@@ -1,6 +1,7 @@
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import pytest
 from server.core import bootstrap, create_app
 
@@ -104,6 +105,28 @@ def test_checklist_version_records_corrections_and_immutability(ctx):
     for sql in ["UPDATE records SET passed=1",'DELETE FROM records','UPDATE checklist_versions SET version=9','DELETE FROM corrections','DELETE FROM audit']:
         with pytest.raises(sqlite3.IntegrityError): con.execute(sql)
     con.close()
+
+def test_checklist_problem_and_measurement_are_saved_in_one_record(ctx):
+    c=ctx['client'];t=ctx['tokens'];a=ctx['admin'];area='bistro-foh';p=f'/api/areas/{area}'
+    version=create_checklist(c,t['manager'],a)
+    payload={'activity':'opening','checklist_version_id':version['id'],'data':{'answers':{'q1':{'answer':'Yes','note':'Fictional measurement'}}}}
+    assert c.post(p+'/records',headers=headers(t['staff']),json=payload).status_code==400
+    payload['data']['answers']['q1']['temperature_c']=8
+    payload['data']['exception']={
+        'problem':'Fictional reading outside the approved range.',
+        'affected':'Synthetic test equipment.',
+        'follow_up':'Manager recheck completed.',
+        'follow_up_status':'completed',
+    }
+    payload['corrective_action']='Synthetic corrective action.'
+    saved=c.post(p+'/records',headers=headers(t['staff']),json=payload)
+    assert saved.status_code==201 and saved.json['passed'] is False
+    today=datetime.fromisoformat(saved.json['submitted_at'].replace('Z','+00:00')).astimezone(ZoneInfo('Europe/London')).date().isoformat()
+    rows=c.get(p+'/records',headers=headers(t['staff']),query_string={'from':today,'to':today}).json['records']
+    matched=[row for row in rows if row['id']==saved.json['id']]
+    assert len(matched)==1
+    assert matched[0]['data']['exception']['problem']==payload['data']['exception']['problem']
+    assert matched[0]['corrective_action']==payload['corrective_action']
 
 def test_temperature_permissions_reports_and_synthetic_import(ctx):
     c=ctx['client']; a=ctx['admin']; t=ctx['tokens']; p='/api/areas/bistro-foh'
