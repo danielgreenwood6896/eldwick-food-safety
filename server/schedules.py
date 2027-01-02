@@ -2,10 +2,10 @@
 import json
 import re
 import sqlite3
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from flask import Blueprint, g, jsonify, request
-from .core import audit, auth, can_area, db, dump, fail, uid
+from .core import audit, auth, can_area, db, dump, fail, now, uid
 from .operations import allowed, body, number, string, valid_photo, create_proposal
 
 schedules=Blueprint('schedules',__name__)
@@ -40,13 +40,63 @@ def task_due(t,day):
     kind=t['recurrence']; wd=json.loads(t['weekdays']) if isinstance(t['weekdays'],str) else t['weekdays']
     if kind=='daily': return True
     if kind=='weekdays': return day.weekday() in wd
-    if kind=='weekly': return day.weekday() in (wd or [0])
+    if kind=='weekly': return True
     if kind=='custom': return bool(anchor and t['interval_days'] and (day-anchor).days%t['interval_days']==0)
-    if kind=='four_weekly': return bool(anchor and (day-anchor).days%28==0)
-    if kind=='monthly': return day.day==(anchor.day if anchor else 1)
-    if kind=='quarterly': return bool(anchor and day.day==anchor.day and ((day.year-anchor.year)*12+day.month-anchor.month)%3==0)
+    if kind=='four_weekly': return bool(anchor and (day-anchor).days>=0 and (day-anchor).days%28==0)
+    if kind=='monthly': return True
+    if kind=='quarterly': return True
     if kind=='annually': return bool(anchor and (day.month,day.day)==(anchor.month,anchor.day))
     return False
+
+def period_bounds_for(task, day):
+    """Return (period_key,start,end) for period-based recurrences."""
+    kind=task['recurrence']
+    if kind=='weekly':
+        start=day-timedelta(days=day.weekday())
+        end=start+timedelta(days=6)
+        return 'week:'+start.isoformat(),start,end
+    if kind=='monthly':
+        start=day.replace(day=1)
+        end=(start.replace(day=28)+timedelta(days=4)).replace(day=1)-timedelta(days=1)
+        return 'month:'+start.strftime('%Y-%m'),start,end
+    if kind=='quarterly':
+        month=((day.month-1)//3)*3+1
+        start=date(day.year,month,1)
+        next_month=date(start.year+1,1,1) if start.month==10 else date(start.year,start.month+3,1)
+        end=next_month-timedelta(days=1)
+        return 'quarter:'+start.strftime('%Y-%m'),start,end
+    if kind=='four_weekly':
+        anchor=parse_day(task['anchor_date']) if task['anchor_date'] else None
+        if not anchor or day<anchor: return None
+        elapsed=(day-anchor).days
+        start=anchor+timedelta(days=(elapsed//28)*28)
+        end=start+timedelta(days=27)
+        return 'four-week:'+start.isoformat(),start,end
+    return None
+
+def sync_task_occurrences(conn,area,day):
+    """Create each period occurrence once and preserve missed periods as overdue."""
+    generated=0
+    conn.execute(
+        "UPDATE task_occurrences SET status='overdue',overdue_at=COALESCE(overdue_at,?) "
+        "WHERE area_id=? AND status='outstanding' AND period_end<?",
+        (now(),area,day.isoformat()),
+    )
+    for row in conn.execute('SELECT * FROM scheduled_tasks WHERE area_id=? AND active=1',(area,)):
+        bounds=period_bounds_for(row,day)
+        if bounds is None: continue
+        key,start,end=bounds
+        existing=conn.execute('SELECT id,status FROM task_occurrences WHERE task_id=? AND period_key=?',(row['id'],key)).fetchone()
+        if existing:
+            if existing['status']=='outstanding' and day>end:
+                conn.execute("UPDATE task_occurrences SET status='overdue',overdue_at=? WHERE id=?",(now(),existing['id']))
+            continue
+        conn.execute(
+            'INSERT INTO task_occurrences(id,task_id,area_id,period_key,period_start,period_end,status) VALUES(?,?,?,?,?,?,?)',
+            (uid(),row['id'],area,key,start.isoformat(),end.isoformat(),'overdue' if day>end else 'outstanding'),
+        )
+        generated+=1
+    return generated
 
 def serial_task(row):
     v=dict(row); v['weekdays']=json.loads(v['weekdays']);
@@ -162,16 +212,50 @@ def area_schedule(area):
 def today_tasks(area):
     if not allowed(area): return fail('Forbidden',403)
     conn=db(); now=datetime.now(timezone.utc); today=now.astimezone(UK).date(); closed=is_closed(conn,area,today); out=[]
+    sync_task_occurrences(conn,area,today)
+    conn.commit()
     for row in conn.execute('SELECT * FROM scheduled_tasks WHERE area_id=? ORDER BY sort_order,title',(area,)):
-        completion=conn.execute('SELECT r.data FROM task_completions c JOIN records r ON r.id=c.record_id WHERE c.task_id=? AND c.scheduled_for=?',(row['id'],today.isoformat())).fetchone()
-        if not completion and not task_due(row,today): continue
-        # Completed tasks display the immutable definition used at submission, not today's edited configuration.
+        period=period_bounds_for(row,today)
+        occurrence=None
+        if period:
+            key=period[0]
+            occurrence=conn.execute('SELECT * FROM task_occurrences WHERE task_id=? AND period_key=?',(row['id'],key)).fetchone()
+        completion=None
+        if occurrence and occurrence['record_id']:
+            completion=conn.execute('SELECT r.data FROM records r WHERE r.id=?',(occurrence['record_id'],)).fetchone()
+        if not completion:
+            completion=conn.execute('SELECT r.data FROM task_completions c JOIN records r ON r.id=c.record_id WHERE c.task_id=? AND c.scheduled_for=?',(row['id'],today.isoformat())).fetchone()
+        if not completion and not task_due(row,today) and row['recurrence'] not in ('weekly','monthly','quarterly','four_weekly'): continue
         t=json.loads(completion['data'])['task_snapshot'] if completion else serial_task(row)
         if g.user['role']=='staff' and ((t['assigned_user_id'] and t['assigned_user_id']!=g.user['id']) or (t['assigned_role'] and t['assigned_role']!='staff')): continue
         deadline=deadline_instant(today,t['deadline'])
-        t['status']='CLOSED' if closed else 'COMPLETE' if completion else 'TIME_UNAVAILABLE' if t['deadline'] and deadline is None else 'OVERDUE' if deadline and now>=deadline else 'INCOMPLETE'
+        status='COMPLETE' if completion else 'OVERDUE' if (occurrence and occurrence['status']=='overdue') else 'TIME_UNAVAILABLE' if t['deadline'] and deadline is None else 'OVERDUE' if deadline and now>=deadline else 'INCOMPLETE'
+        t['status']='CLOSED' if closed and not completion else status
         t['scheduled_for']=today.isoformat();t['due_at_utc']=deadline.isoformat().replace('+00:00','Z') if deadline else None
+        if occurrence:
+            t['period_key']=occurrence['period_key'];t['period_start']=occurrence['period_start'];t['period_end']=occurrence['period_end']
+            t['late_completed']=bool(occurrence['late_completed'])
         out.append(t)
+    return jsonify(out)
+
+@schedules.get('/areas/<area>/task-occurrences')
+@auth
+def task_occurrences(area):
+    if not allowed(area): return fail('Forbidden',403)
+    today=datetime.now(UK).date()
+    conn=db(); sync_task_occurrences(conn,area,today); conn.commit()
+    rows=conn.execute(
+        'SELECT o.*,t.title,t.recurrence FROM task_occurrences o JOIN scheduled_tasks t ON t.id=o.task_id '
+        'WHERE o.area_id=? ORDER BY o.period_start DESC,o.period_key,t.title',
+        (area,),
+    ).fetchall()
+    out=[]
+    for row in rows:
+        item=dict(row)
+        item['late_completed']=bool(item['late_completed'])
+        out.append(item)
+    if g.user['role']=='staff':
+        out=[x for x in out if (not x.get('assigned_user_id') or x['assigned_user_id']==g.user['id'])]
     return jsonify(out)
 
 @schedules.post('/areas/<area>/tasks/<ident>/complete')
@@ -179,9 +263,14 @@ def today_tasks(area):
 def complete_task(area,ident):
     if not allowed(area,write=True): return fail('Forbidden',403)
     conn=db(); row=conn.execute('SELECT * FROM scheduled_tasks WHERE id=? AND area_id=?',(ident,area)).fetchone(); today=datetime.now(UK).date()
-    if not row or not row['active'] or not task_due(row,today) or is_closed(conn,area,today): return fail('Task not due',404)
+    d=body()
+    scheduled_value=d.get('scheduled_for')
+    scheduled_day=today if scheduled_value is None else parse_day(scheduled_value)
+    if scheduled_value is not None and scheduled_day is None: return fail('Invalid scheduled date')
+    period_recurrence=row and row['recurrence'] in ('weekly','monthly','quarterly','four_weekly')
+    if not row or not row['active'] or (not period_recurrence and not task_due(row,scheduled_day)) or is_closed(conn,area,scheduled_day): return fail('Task not due',404)
     if g.user['role']=='staff' and ((row['assigned_user_id'] and row['assigned_user_id']!=g.user['id']) or (row['assigned_role'] and row['assigned_role']!='staff')): return fail('Forbidden',403)
-    d=body(); action=d.get('corrective_action',''); note=d.get('note',''); temp=d.get('temperature_c'); photo=d.get('photo'); passed=d.get('passed')
+    action=d.get('corrective_action',''); note=d.get('note',''); temp=d.get('temperature_c'); photo=d.get('photo'); passed=d.get('passed')
     allowed_fields={'passed','corrective_action','note','temperature_c','photo'}|({'exception'} if area=='deli' else set())
     if set(d)-allowed_fields or not isinstance(passed,bool) or not isinstance(action,str) or len(action)>2000 or not isinstance(note,str) or len(note)>2000: return fail('Invalid completion')
     if row['requires_note'] and not string(note,2000): return fail('Explanatory note is required')
@@ -195,7 +284,7 @@ def complete_task(area,ident):
         if not passed and (not valid_diary_exception(exception) or not string(action,2000)): return fail('Problem details and corrective action are required')
         if passed and exception is not None: return fail('Satisfactory tasks cannot include problem details')
     if not passed and not string(action,2000): return fail('Corrective action is required')
-    snap=serial_task(row); data={'task_snapshot':snap,'scheduled_for':today.isoformat(),'note':note,'temperature_c':temp}
+    snap=serial_task(row); data={'task_snapshot':snap,'scheduled_for':scheduled_day.isoformat(),'note':note,'temperature_c':temp}
     if exception is not None: data['exception']=exception
     if photo is not None:
         if not valid_photo(photo): return fail('Invalid photo')
@@ -206,8 +295,22 @@ def complete_task(area,ident):
         latest=conn.execute('SELECT * FROM scheduled_tasks WHERE id=? AND area_id=?',(ident,area)).fetchone()
         if dict(latest)!=dict(row): conn.rollback(); return fail('Task changed; refresh',409)
         conn.execute('INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,data) VALUES(?,?,?,?,?,?,?,?)',(record_id,area,'task',g.user['id'],g.user['display_name'],int(passed),action.strip(),dump(data)))
-        conn.execute('INSERT INTO task_completions(id,task_id,area_id,scheduled_for,record_id) VALUES(?,?,?,?,?)',(uid(),ident,area,today.isoformat(),record_id))
-        audit(conn,g.user['id'],'task_completed',record_id,area,{'task_id':ident,'scheduled_for':today.isoformat()});conn.commit()
+        conn.execute('INSERT INTO task_completions(id,task_id,area_id,scheduled_for,record_id) VALUES(?,?,?,?,?)',(uid(),ident,area,scheduled_day.isoformat(),record_id))
+        period=period_bounds_for(row,scheduled_day)
+        if period:
+            key,start,end=period
+            occurrence=conn.execute('SELECT id,status FROM task_occurrences WHERE task_id=? AND period_key=?',(ident,key)).fetchone()
+            if not occurrence:
+                conn.execute(
+                    'INSERT INTO task_occurrences(id,task_id,area_id,period_key,period_start,period_end,status,record_id,completed_at,late_completed) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    (uid(),ident,area,key,start.isoformat(),end.isoformat(),'completed',record_id,now(),int(today>end)),
+                )
+            else:
+                conn.execute(
+                    "UPDATE task_occurrences SET status='completed',record_id=?,completed_at=?,late_completed=? WHERE id=?",
+                    (record_id,now(),int(today>period[2]),occurrence['id']),
+                )
+        audit(conn,g.user['id'],'task_completed',record_id,area,{'task_id':ident,'scheduled_for':scheduled_day.isoformat(),'actual_completion':now()});conn.commit()
     except sqlite3.IntegrityError: conn.rollback();return fail('Task already completed for this date',409)
     except Exception: conn.rollback();raise
     submitted=conn.execute('SELECT submitted_at FROM records WHERE id=?',(record_id,)).fetchone()[0]

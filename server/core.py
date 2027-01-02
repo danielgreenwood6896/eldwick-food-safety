@@ -102,6 +102,8 @@ def create_app(config=None):
     upgrade3e(conn)
     from .migration3f import upgrade as upgrade3f
     upgrade3f(conn)
+    from .migration3g import upgrade as upgrade3g
+    upgrade3g(conn)
     conn.executemany('INSERT OR IGNORE INTO areas(id,name) VALUES(?,?)',AREAS)
     conn.commit(); conn.close()
     app.config['DUMMY_HASH']=PH.hash(token())

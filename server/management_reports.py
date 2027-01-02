@@ -96,6 +96,8 @@ def tick(conn,asof):
     conn.execute('BEGIN IMMEDIATE')
     try:
         for area,_ in AREAS:
+            from .schedules import sync_task_occurrences
+            sync_task_occurrences(conn,area,day)
             r=rule(conn,area)
             if not r['enabled'] or is_closed(conn,area,day):continue
             for kind,category,key in [('morning','opening','morning_time'),('afternoon','afternoon','afternoon_time')]:

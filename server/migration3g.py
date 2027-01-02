@@ -1,0 +1,53 @@
+"""Add V2-D operational records and period-based recurring task occurrences."""
+from .core import now
+
+
+def upgrade(conn):
+    conn.executescript('''
+        CREATE TABLE IF NOT EXISTS operational_records (
+            id TEXT PRIMARY KEY,
+            area_id TEXT NOT NULL REFERENCES areas(id),
+            record_type TEXT NOT NULL CHECK(record_type IN (
+                'delivery','service_temperature','food_waste','probe_calibration','equipment_temperature'
+            )),
+            recorded_at TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id),
+            display_name TEXT NOT NULL,
+            passed INTEGER NOT NULL CHECK(passed IN (0,1)),
+            corrective_action TEXT NOT NULL DEFAULT '',
+            data TEXT NOT NULL,
+            original_at TEXT,
+            import_source_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS operational_records_area_type_time
+            ON operational_records(area_id,record_type,recorded_at);
+        CREATE TRIGGER IF NOT EXISTS no_operational_record_update
+        BEFORE UPDATE ON operational_records BEGIN
+            SELECT RAISE(ABORT,'operational records are append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS no_operational_record_delete
+        BEFORE DELETE ON operational_records BEGIN
+            SELECT RAISE(ABORT,'operational records are append-only');
+        END;
+
+        CREATE TABLE IF NOT EXISTS task_occurrences (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES scheduled_tasks(id),
+            area_id TEXT NOT NULL REFERENCES areas(id),
+            period_key TEXT NOT NULL,
+            period_start TEXT NOT NULL,
+            period_end TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('outstanding','completed','overdue')),
+            record_id TEXT REFERENCES records(id),
+            completed_at TEXT,
+            overdue_at TEXT,
+            late_completed INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(task_id,period_key)
+        );
+        CREATE INDEX IF NOT EXISTS task_occurrences_status
+            ON task_occurrences(area_id,status,period_start);
+        CREATE TRIGGER IF NOT EXISTS no_task_occurrence_delete
+        BEFORE DELETE ON task_occurrences BEGIN
+            SELECT RAISE(ABORT,'task occurrences are historical');
+        END;
+    ''')

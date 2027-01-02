@@ -526,6 +526,162 @@ def bounds(start,end):
         return lo,hi
     except (TypeError,ValueError,OverflowError): return None
 
+def create_operational_record(area, record_type, payload, action, passed):
+    conn=db()
+    ident=uid()
+    stamp=now()
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        conn.execute(
+            'INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,data) VALUES(?,?,?,?,?,?,?,?)',
+            (ident,area,record_type,g.user['id'],g.user['display_name'],int(passed),action.strip(),dump(payload)),
+        )
+        conn.execute(
+            'INSERT INTO operational_records(id,area_id,record_type,recorded_at,user_id,display_name,passed,corrective_action,data) VALUES(?,?,?,?,?,?,?,?,?)',
+            (ident,area,record_type,stamp,g.user['id'],g.user['display_name'],int(passed),action.strip(),dump(payload)),
+        )
+        audit(conn,g.user['id'],'operational_record_created',ident,area,{'record_type':record_type,'passed':passed})
+        if not passed:
+            capture_exception_alert(conn,area,ident,record_type,g.user['display_name'],stamp,payload,action.strip())
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return ident,stamp
+
+@operations.post('/areas/<area>/deliveries')
+@operations.post('/areas/<area>/delivery')
+@auth
+def delivery_record(area):
+    if not allowed(area,write=True): return fail('Forbidden',403)
+    d=body()
+    fields={'supplier','description','batch','delivery_condition','outcome','temperature_required','temperature_c','stock_disposition','corrective_action'}
+    if set(d)-fields or not string(d.get('supplier'),200) or not string(d.get('description'),2000):
+        return fail('Supplier and delivery description are required')
+    if d.get('outcome') not in ('accepted','rejected','quarantined'):
+        return fail('Outcome must be accepted, rejected or quarantined')
+    temperature_required=d.get('temperature_required') is True
+    if temperature_required and not number(d.get('temperature_c')):
+        return fail('A measured temperature is required')
+    if d.get('temperature_c') is not None and not number(d['temperature_c']):
+        return fail('Invalid temperature')
+    if not isinstance(d.get('temperature_required'),bool) or d.get('delivery_condition') not in ('satisfactory','damaged','unacceptable','quarantined'):
+        return fail('Invalid delivery condition')
+    if d.get('batch') is not None and not isinstance(d.get('batch'),str):
+        return fail('Invalid batch or reference')
+    action=d.get('corrective_action','')
+    if d['outcome']=='accepted':
+        passed=True
+        if not isinstance(action,str): return fail('Invalid corrective action')
+    else:
+        if not string(action,2000): return fail('Corrective action is required')
+        passed=d['outcome']=='accepted'
+    payload={
+        'supplier':d['supplier'].strip(),'description':d['description'].strip(),
+        'batch':d.get('batch','').strip(),'delivery_condition':d['delivery_condition'],
+        'temperature_required':temperature_required,'temperature_c':d.get('temperature_c'),
+        'outcome':d['outcome'],'stock_disposition':d.get('stock_disposition',''),
+    }
+    ident,stamp=create_operational_record(area,'delivery',payload,action,passed)
+    return jsonify({'id':ident,'submitted_at':stamp,'passed':passed}),201
+
+@operations.post('/areas/<area>/service-temperatures')
+@operations.post('/areas/<area>/service-temperature')
+@auth
+def service_temperature_record(area):
+    if area!='bistro-boh': return fail('Service temperatures are available only in Bistro Back of House',403)
+    if not allowed(area,write=True): return fail('Forbidden',403)
+    d=body(); fields={'process','product','batch','temperature_c','approved_limit','approved_min_c','approved_max_c','corrective_action','exception'}
+    if set(d)-fields or d.get('process') not in ('Cooking','Reheating','Cooling','Hot holding','Other approved process'):
+        return fail('Invalid temperature process')
+    if not string(d.get('product'),500) or not number(d.get('temperature_c')):
+        return fail('Product and measured temperature are required')
+    low=d.get('approved_min_c'); high=d.get('approved_max_c')
+    if (low is not None and not number(low)) or (high is not None and not number(high)) or (low is not None and high is not None and low>high):
+        return fail('Invalid approved limits')
+    temp=d['temperature_c']
+    passed=(low is None or temp>=low) and (high is None or temp<=high)
+    action=d.get('corrective_action','')
+    if not passed and not string(action,2000): return fail('Corrective action is required')
+    payload={'process':d['process'],'product':d['product'].strip(),'batch':d.get('batch','').strip(),'temperature_c':temp,
+             'approved_min_c':low,'approved_max_c':high,'approved_limit':d.get('approved_limit',''),'exception':d.get('exception')}
+    ident,stamp=create_operational_record(area,'service_temperature',payload,action,passed)
+    return jsonify({'id':ident,'submitted_at':stamp,'passed':passed}),201
+
+@operations.post('/areas/<area>/food-waste')
+@operations.post('/areas/<area>/waste')
+@auth
+def food_waste_record(area):
+    if not allowed(area,write=True): return fail('Forbidden',403)
+    d=body(); fields={'food','quantity','unit','reason','disposal_method','incident_id','corrective_action'}
+    if set(d)-fields or not string(d.get('food'),500) or not number(d.get('quantity')) or d['quantity']<=0:
+        return fail('Food and quantity are required')
+    if not string(d.get('unit'),50) or not string(d.get('reason'),500):
+        return fail('Unit and reason are required')
+    if d.get('incident_id') is not None:
+        if not isinstance(d['incident_id'],str): return fail('Invalid incident link')
+        conn=db()
+        if not conn.execute('SELECT 1 FROM incidents WHERE id=? AND area_id=?',(d['incident_id'],area)).fetchone():
+            return fail('Linked incident not found',404)
+    action=d.get('corrective_action','')
+    payload={'food':d['food'].strip(),'quantity':d['quantity'],'unit':d['unit'].strip(),'reason':d['reason'].strip(),
+             'disposal_method':d.get('disposal_method',''),'incident_id':d.get('incident_id')}
+    ident,stamp=create_operational_record(area,'food_waste',payload,action,True)
+    return jsonify({'id':ident,'submitted_at':stamp,'passed':True}),201
+
+@operations.post('/areas/<area>/probe-calibrations')
+@operations.post('/areas/<area>/probe-calibration')
+@auth
+def probe_calibration_record(area):
+    if not allowed(area,write=True): return fail('Forbidden',403)
+    d=body(); fields={'probe_identity','test_method','readings','approved_tolerance','min_tolerance','max_tolerance','corrective_action','recheck_required','recheck_at'}
+    if set(d)-fields or not string(d.get('probe_identity'),200) or not string(d.get('test_method'),500):
+        return fail('Probe identity and test method are required')
+    readings=d.get('readings')
+    if not isinstance(readings,list) or not 1<=len(readings)<=20 or any(not number(x) for x in readings):
+        return fail('Actual readings are required')
+    tolerance=d.get('approved_tolerance')
+    if tolerance is not None and not number(tolerance):
+        return fail('Invalid approved tolerance')
+    low=d.get('min_tolerance'); high=d.get('max_tolerance')
+    if (low is not None and not number(low)) or (high is not None and not number(high)):
+        return fail('Invalid tolerance range')
+    # A calibration without an explicitly configured tolerance is reported but never assumed.
+    if tolerance is None and low is None and high is None:
+        return fail('Applicable approved tolerance or tolerance range is required')
+    failures=[]
+    for reading in readings:
+        if tolerance is not None and abs(reading)>tolerance: failures.append(reading)
+        if low is not None and reading<low: failures.append(reading)
+        if high is not None and reading>high: failures.append(reading)
+    passed=not failures
+    action=d.get('corrective_action','')
+    if not passed and not string(action,2000): return fail('Corrective action is required')
+    if not isinstance(d.get('recheck_required'),bool): return fail('Recheck requirement is required')
+    payload={'probe_identity':d['probe_identity'].strip(),'test_method':d['test_method'].strip(),'readings':readings,
+             'approved_tolerance':tolerance,'min_tolerance':low,'max_tolerance':high,'failed_readings':failures,
+             'recheck_required':d['recheck_required'],'recheck_at':d.get('recheck_at')}
+    ident,stamp=create_operational_record(area,'probe_calibration',payload,action,passed)
+    return jsonify({'id':ident,'submitted_at':stamp,'passed':passed}),201
+
+@operations.get('/areas/<area>/operational-records')
+@auth
+def operational_records(area):
+    if not allowed(area): return fail('Forbidden',403)
+    dates=bounds(request.args.get('from'),request.args.get('to'))
+    if dates is None: return fail('Valid from and to dates are required')
+    record_type=request.args.get('type')
+    params=[area,*dates]
+    sql='SELECT * FROM operational_records WHERE area_id=? AND recorded_at>=? AND recorded_at<?'
+    if record_type:
+        sql+=' AND record_type=?'; params.append(record_type)
+    sql+=' ORDER BY recorded_at DESC, id DESC'
+    rows=db().execute(sql,params).fetchall()
+    out=[]
+    for row in rows:
+        item=dict(row); item['data']=json.loads(item['data']); item['passed']=bool(item['passed']); out.append(item)
+    return jsonify({'records':out,'timezone':'Europe/London','sfbb_aligned':True})
+
 @operations.get('/areas/<area>/records')
 @auth
 def list_records(area):
