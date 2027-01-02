@@ -38,6 +38,7 @@ def future_utc(value):
 def login():
     data=body(); email=data.get('email',''); password=data.get('password','')
     if not isinstance(email,str) or not isinstance(password,str) or len(email)>254 or len(password)>256: return fail('Invalid credentials',401)
+    if current_app.config.get('DEMO_READ_ONLY'): password=password.strip()
     conn=db(); key=digest((request.remote_addr or 'unknown')+'|'+email.strip().lower()); attempt=conn.execute('SELECT * FROM login_attempts WHERE key=?',(key,)).fetchone()
     if attempt and attempt['blocked_until'] and attempt['blocked_until']>now(): return fail('Please try again later',429)
     alias=email.strip().lower()

@@ -1,5 +1,6 @@
 """Render entry point for the isolated fictional-only read-only demo."""
 
+import logging
 import os
 import sqlite3
 from pathlib import Path
@@ -9,11 +10,20 @@ from argon2 import PasswordHasher
 from .core import create_app
 from .demo import create_demo
 
+log = logging.getLogger(__name__)
+
 
 def password_for(name):
-    value = os.environ.get(f'{name}_DEMO_PASSWORD')
-    if not isinstance(value, str) or len(value) < 12 or len(value) > 256:
-        raise RuntimeError(f'{name}_DEMO_PASSWORD must contain 12-256 characters')
+    variable = f'{name}_DEMO_PASSWORD'
+    raw = os.environ.get(variable, '')
+    # Values pasted into a hosting dashboard can carry invisible spaces or newlines.
+    value = raw.strip()
+    if len(value) < 12 or len(value) > 256:
+        raise RuntimeError(f'{variable} must contain 12-256 characters')
+    if value != raw:
+        log.warning('%s had surrounding spaces or newlines; they were ignored', variable)
+    if value[0] == value[-1] and value[0] in '\'"':
+        log.warning('%s is wrapped in quotation marks; the marks are part of the password', variable)
     return value
 
 
@@ -43,10 +53,12 @@ def prepare_demo(directory):
             ('Louisa', louisa_password),
         ):
             email = name.lower() + '-demo@example.test'
-            conn.execute(
+            updated = conn.execute(
                 'UPDATE users SET password_hash=? WHERE email=? AND role=? AND display_name=?',
                 (hasher.hash(password), email, 'eho', name + ' (demo)'),
             )
+            if updated.rowcount != 1:
+                raise RuntimeError(f'{name} demo account is missing from the demo database')
     return database
 
 

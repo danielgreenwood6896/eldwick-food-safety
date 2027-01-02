@@ -1,6 +1,39 @@
 import os
 import sqlite3
 
+import pytest
+
+
+@pytest.mark.parametrize('name', ['Marlon', 'Louisa'])
+def test_stray_whitespace_does_not_block_demo_sign_in(tmp_path, monkeypatch, caplog, name):
+    passwords = {'Marlon': 'Marlon-Synthetic-Password-2027', 'Louisa': 'Louisa-Synthetic-Password-2027'}
+    other = 'Louisa' if name == 'Marlon' else 'Marlon'
+    monkeypatch.setenv('RENDER_DEMO_DIR', str(tmp_path / 'render-demo'))
+    for person, password in passwords.items():
+        monkeypatch.setenv(f'{person.upper()}_DEMO_PASSWORD', f' {password} \r\n')
+
+    from server.render_demo import prepare_demo
+    from server.core import create_app
+
+    caplog.clear()
+    database = prepare_demo(tmp_path / 'render-demo')
+    assert f'{name.upper()}_DEMO_PASSWORD had surrounding spaces' in caplog.text
+    assert passwords[name] not in caplog.text
+
+    client = create_app({'TESTING': True, 'DATABASE': str(database), 'DEMO_READ_ONLY': True}).test_client()
+    email = name.lower() + '-demo@example.test'
+    for typed in (passwords[name], f' {passwords[name]} '):
+        response = client.post('/api/login', json={'email': email, 'password': typed})
+        assert response.status_code == 200 and response.json['user']['demo_read_only'] is True
+    assert client.post('/api/login', json={'email': email, 'password': passwords[other]}).status_code == 401
+
+    # A redeploy that reuses the database must replace the old hash.
+    replacement = f'Replacement-{name}-Password-2027'
+    monkeypatch.setenv(f'{name.upper()}_DEMO_PASSWORD', replacement)
+    prepare_demo(tmp_path / 'render-demo')
+    assert client.post('/api/login', json={'email': email, 'password': passwords[name]}).status_code == 401
+    assert client.post('/api/login', json={'email': email, 'password': replacement}).status_code == 200
+
 
 def test_render_demo_is_isolated_and_passwords_are_separate(tmp_path, monkeypatch):
     directory = tmp_path / 'render-demo'
