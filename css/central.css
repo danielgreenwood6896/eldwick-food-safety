@@ -88,6 +88,10 @@
   .checklist-item-actions{display:grid;grid-template-columns:1fr}
   .checklist-mark-complete{width:100%}
   .temperature-table{min-width:680px}
+  .boh-inline-temperature-head{display:block}
+  .boh-temperature-status{text-align:left;display:block;margin-top:3px}
+  .boh-inline-temperature .temperature-picker{grid-template-columns:minmax(0,1fr) 104px}
+  .boh-inline-temperature .temperature-wheel{height:112px}
 }
 
 .completed-checklist{min-width:0}
@@ -117,6 +121,20 @@
 .temperature-wheel-controls .btn{min-width:0;min-height:48px;padding:7px 4px}
 .temperature-direct-entry{margin:10px 0}
 .temperature-direct-entry .field{margin:8px 0}
+.boh-inline-temperatures{margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#fbfcfc}
+.boh-inline-temperatures summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:center}
+.boh-inline-temperature-list{display:grid;gap:8px}
+.boh-inline-temperature{border-top:1px solid var(--line);padding:8px 0}
+.boh-inline-temperature-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.boh-temperature-status{font-size:.88rem;color:#526466;text-align:right}
+.boh-inline-temperature .temperature-picker{grid-template-columns:minmax(0,1fr) 112px;margin:6px 0}
+.boh-inline-temperature .temperature-wheel{height:120px}
+.boh-inline-temperature .temperature-wheel-neighbour{height:18px;line-height:18px}
+.boh-inline-temperature .temperature-wheel-current{font-size:1.35rem;padding:5px 4px}
+.boh-inline-temperature .temperature-wheel-controls .btn{min-height:44px}
+.boh-temperature-warning{color:#9b2929;font-weight:700}
+.boh-inline-exception{border-left:4px solid #9b2929;padding:8px 10px;margin:8px 0;background:#fff7f7}
+.boh-inline-exception .field{margin:7px 0}
 @media(max-width:600px){
   .completed-check-row{padding:10px}
   .audit-details dl{display:block}

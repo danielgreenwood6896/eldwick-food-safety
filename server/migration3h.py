@@ -6,12 +6,17 @@ def upgrade(conn):
     for column in ('reading_day', 'reading_period', 'temperature_slot_id'):
         if column not in columns:
             conn.execute(f'ALTER TABLE records ADD COLUMN {column} TEXT')
+    if 'submission_id' not in columns:
+        conn.execute('ALTER TABLE records ADD COLUMN submission_id TEXT')
     conn.executescript('''
         CREATE UNIQUE INDEX IF NOT EXISTS records_unique_boh_temperature_slot
             ON records(area_id,temperature_slot_id,reading_day,reading_period)
             WHERE temperature_slot_id IS NOT NULL
               AND reading_day IS NOT NULL
               AND reading_period IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS records_unique_submission_id
+            ON records(submission_id)
+            WHERE submission_id IS NOT NULL;
 
         CREATE TABLE IF NOT EXISTS bistro_boh_temperature_slots (
             slot_id TEXT PRIMARY KEY,
@@ -97,12 +102,16 @@ def upgrade(conn):
             SELECT RAISE(ABORT,'Creamery batch links are append-only');
         END;
     ''')
+    conn.execute(
+        "DELETE FROM bistro_boh_temperature_slots "
+        "WHERE slot_id='fridge-4' AND equipment_id IS NULL"
+    )
     for slot_id, slot_type, label in (
-        ('fridge-1', 'fridge', 'Provisional fridge row 1 - confirm equipment'),
-        ('fridge-2', 'fridge', 'Provisional fridge row 2 - confirm equipment'),
-        ('fridge-3', 'fridge', 'Provisional fridge row 3 - confirm equipment'),
-        ('fridge-4', 'fridge', 'Provisional fridge row 4 - confirm equipment'),
-        ('freezer-1', 'freezer', 'Provisional freezer row - confirm equipment'),
+        ('fridge-1', 'fridge', 'Provisional Meat Fridge row - confirm equipment'),
+        ('fridge-2', 'fridge', 'Provisional Veg Fridge row - confirm equipment'),
+        ('fridge-3', 'fridge', 'Provisional Cheese Fridge row - confirm equipment'),
+        ('freezer-1', 'freezer', 'Provisional Freezer 1 row - confirm equipment'),
+        ('freezer-2', 'freezer', 'Provisional Freezer 2 row - confirm equipment'),
     ):
         conn.execute(
             'INSERT OR IGNORE INTO bistro_boh_temperature_slots(slot_id,slot_type,label) VALUES(?,?,?)',

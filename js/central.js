@@ -2,7 +2,7 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const names = {'bistro-foh':'Bistro Front of House','bistro-boh':'Bistro Back of House','deli':'The Deli','creamery':'Eldwick Creamery'};
-const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[],diaryTemperatureSlots:[],weeklyPeriodStart:'',fourWeeklyPeriodStart:'',practiceName:'',practicePin:''};
+const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[],diaryTemperatureSlots:[],diaryLastTemperatures:{},weeklyPeriodStart:'',fourWeeklyPeriodStart:'',practiceName:'',practicePin:''};
 const label = id => names[id] || id;
 const isManager = () => S.user && ['admin','manager'].includes(S.user.role);
 const canWrite = () => S.user && ['admin','manager','staff'].includes(S.user.role);
@@ -76,7 +76,10 @@ function bistroTemperatureTable(slots,equipment,records,lastByEquipment){
     const state=slot.confirmed&&item?.active&&item?.config_version_id
       ?`Linked to ${e(item.name)} · approved limits ${item.min_c===null?'—':e(item.min_c)} to ${item.max_c===null?'—':e(item.max_c)} °C`
       :`<span class="warn">${e(slot.label)} · not confirmed</span>`;
-    return `<tr><th scope="row">${e(slot.label)}<small class="temperature-slot-equipment">${state}</small>${mappingForm}</th><td>${slot.confirmed&&item?bohTemperatureForm(slot,item,'opening',lastByEquipment[item.id],records):'<p class="muted">Awaiting confirmed mapping</p>'}</td><td>${slot.confirmed&&item?bohTemperatureForm(slot,item,'closing',lastByEquipment[item.id],records):'<p class="muted">Awaiting confirmed mapping</p>'}</td></tr>`;
+    const opening=records.find(record=>record.activity==='temperature'&&record.temperature_slot_id===slot.slot_id&&record.reading_day===ukToday()&&record.reading_period==='opening');
+    const closing=records.find(record=>record.activity==='temperature'&&record.temperature_slot_id===slot.slot_id&&record.reading_day===ukToday()&&record.reading_period==='closing');
+    const reading=(entry)=>entry?`<strong>${e(entry.data.temperature_c)} °C</strong><span>${e(ukTime(entry.submitted_at))} · ${e(entry.display_name)} · ${entry.passed?'Within limits':'Problem recorded'}</span>`:'<p class="muted">Enter with the checklist above</p>';
+    return `<tr><th scope="row">${e(slot.label)}<small class="temperature-slot-equipment">${state}</small>${mappingForm}</th><td>${slot.confirmed&&item?reading(opening):'<p class="muted">Awaiting confirmed mapping</p>'}</td><td>${slot.confirmed&&item?reading(closing):'<p class="muted">Awaiting confirmed mapping</p>'}</td></tr>`;
   }).join('');
   return `<section class="card spaced-top"><h2>Bistro BOH fridge and freezer temperatures</h2><p class="muted">Paper-table rows are provisional until an authorised manager links and confirms each actual configured unit. Each opening and closing measurement is recorded once and re-used in reports.</p><div class="temperature-table-wrap"><table class="temperature-table"><thead><tr><th>Equipment row</th><th>Opening</th><th>Closing</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
@@ -159,7 +162,8 @@ async function legacyTodayView(area) {
     S.diaryEquipment=equipment;
     const mapped=slots.filter(slot=>slot.equipment_id).map(slot=>slot.equipment_id);
     const readings=await Promise.all([...new Set(mapped)].map(async id=>[id,(await api(`/areas/bistro-boh/equipment/${encodeURIComponent(id)}/latest-temperature`)).temperature_c]));
-    temperatureHtml=bistroTemperatureTable(slots,equipment,records,Object.fromEntries(readings));
+    S.diaryLastTemperatures=Object.fromEntries(readings);
+    temperatureHtml=bistroTemperatureTable(slots,equipment,records,S.diaryLastTemperatures);
   }
   if(area==='creamery'){
     const [batches,configs]=await Promise.all([
@@ -250,7 +254,8 @@ function updateTemperatureFormState(form){
 }
 function updateTemperatureWheel(form){
   const wheel=form?.querySelector('[data-temperature-wheel]');
-  const input=form?.elements.temperature;
+  const inline=form?.classList?.contains('boh-inline-temperature');
+  const input=inline?form.querySelector('[data-temperature-input]'):form?.elements?.temperature;
   if(!wheel||!input)return;
   const value=input.value===''?null:input.valueAsNumber;
   const current=Number.isFinite(value)?value:null;
@@ -266,10 +271,46 @@ function updateTemperatureWheel(form){
     wheel.setAttribute('aria-valuenow',String(current));
     wheel.setAttribute('aria-valuetext',`${current.toFixed(1)} degrees Celsius`);
   }
-  updateTemperatureFormState(form);
+  if(!inline)updateTemperatureFormState(form);
+  if(inline){
+    const confirm=form.querySelector('[data-inline-confirm]');
+    if(confirm)confirm.checked=false;
+    updateInlineTemperatureState(form);
+  }
+}
+function updateInlineTemperatureState(row){
+  if(!row)return;
+  const input=row.querySelector('[data-temperature-input]');
+  const confirm=row.querySelector('[data-inline-confirm]');
+  const report=row.querySelector('[data-inline-report]');
+  const exception=row.querySelector('.boh-inline-exception');
+  const warning=row.querySelector('.boh-temperature-warning');
+  const status=row.querySelector('.boh-temperature-status');
+  const value=input?.value===''?null:input?.valueAsNumber;
+  const min=row.dataset.min===''?null:Number(row.dataset.min);
+  const max=row.dataset.max===''?null:Number(row.dataset.max);
+  const out=Number.isFinite(value)&&((min!==null&&value<min)||(max!==null&&value>max));
+  if(warning){
+    warning.hidden=!out;
+    warning.textContent=out?'Outside the approved limits — corrective action is required.':'';
+  }
+  if(out&&report&&!report.checked){
+    report.checked=true;
+  }
+  if(exception){
+    const visible=Boolean(report?.checked);
+    exception.hidden=!visible;
+    exception.querySelectorAll('textarea,input,select').forEach(field=>{field.disabled=!visible;});
+  }
+  if(status){
+    if(!Number.isFinite(value))status.textContent='No actual reading entered · required';
+    else if(!confirm?.checked)status.textContent=`${value.toFixed(1)} °C · confirm fresh measurement`;
+    else status.textContent=out?`${value.toFixed(1)} °C · outside limits`:`${value.toFixed(1)} °C · confirmed`;
+  }
 }
 function stepTemperature(form,steps){
-  const input=form?.elements.temperature;
+  const inline=form?.closest?.('.boh-inline-temperature');
+  const input=inline?.querySelector('[data-temperature-input]')||form?.elements?.temperature;
   if(!input||!Number.isInteger(steps))return;
   const current=input.value===''?0:input.valueAsNumber;
   const tenths=Math.round(current*10)+steps;
@@ -365,13 +406,40 @@ function checklistCard(kind,versions,records){
       ${entry?`<details class="diary-entry-details"><summary>View completed checks</summary>${recordHtml(entry,versions,[])}</details>`:''}
   </section>`;
 }
+function bohInlineTemperatureSection(period){
+  if(!S.diaryTemperatureSlots.length)return '<p class="warn">No BOH temperature units are configured.</p>';
+  const rows=S.diaryTemperatureSlots.map(slot=>{
+    const item=S.diaryEquipment.find(value=>value.id===slot.equipment_id);
+    if(!slot.confirmed||!item||!item.active||!item.config_version_id){
+      return `<div class="boh-inline-temperature" data-slot="${e(slot.slot_id)}" data-equipped="false"><strong>${e(slot.label)}</strong><p class="warn">No approved unit mapping or temperature limits are configured.</p></div>`;
+    }
+    const last=S.diaryLastTemperatures[item.id];
+    const range=[item.min_c===null?null:Number(item.min_c),item.max_c===null?null:Number(item.max_c)];
+    return `<div class="boh-inline-temperature" data-slot="${e(slot.slot_id)}" data-equipment="${e(item.id)}" data-min="${range[0]??''}" data-max="${range[1]??''}" data-equipped="true">
+      <div class="boh-inline-temperature-head"><strong>${e(item.name)}</strong><span class="boh-temperature-status" aria-live="polite">Previous: ${Number.isFinite(last)?`${last.toFixed(1)} °C`:'not recorded'} · fresh reading required</span></div>
+      <p class="muted">Approved limits: ${range[0]===null?'none':`${e(range[0])} °C`} to ${range[1]===null?'none':`${e(range[1])} °C`}</p>
+      ${temperaturePicker(Number.isFinite(last)?last:null)}
+      <label class="checkline"><input type="checkbox" data-inline-confirm required>I have just taken this reading from the thermometer.</label>
+      <p class="boh-temperature-warning" hidden></p>
+      <label class="checkline"><input type="checkbox" data-inline-report>Report a problem</label>
+      <div class="boh-inline-exception" hidden>
+        <label class="field"><span>Immediate corrective action *</span><textarea data-inline-action maxlength="2000" required disabled></textarea></label>
+        <label class="field"><span>What went wrong? *</span><textarea data-inline-problem maxlength="2000" required disabled></textarea></label>
+        <label class="field"><span>Affected food or equipment *</span><input data-inline-affected maxlength="1000" required disabled></label>
+        <label class="field"><span>Follow-up / next step *</span><textarea data-inline-follow-up maxlength="2000" required disabled></textarea></label>
+        <label class="field"><span>Follow-up status</span><select data-inline-follow-status required disabled><option value="completed">Immediate issue dealt with; no outstanding follow-up</option><option value="outstanding">Outstanding — manager follow-up required</option></select></label>
+      </div>
+    </div>`;
+  }).join('');
+  return `<details class="boh-inline-temperatures" open><summary>Check fridge/freezer temperatures · ${period==='opening'?'opening':'closing'} readings</summary><div class="boh-inline-temperature-list">${rows}</div></details>`;
+}
 function checklistForm(kind,version,questions){
   const isEligible=q=>!q.temperature&&!q.temperature_period&&!q.note&&!q.photo&&q.min==null&&q.max==null&&!q.safety_critical;
   const eligible=questions.filter(isEligible).length;
   const fields=questions.map((q,i)=>{
-    const linkedReadingsReady=q.temperature_period?temperatureReadingsDone(q.temperature_period):true;
+    const linkedReadingsReady=true;
     return `<fieldset class="question-row checklist-item" data-question="${i}" data-problem-active="false"><legend><b>${e(q.text)}</b></legend>${q.instructions?`<p>${e(q.instructions)}</p>`:''}
-    ${q.temperature_period?`<p class="muted checklist-temperature-link">${linkedReadingsReady?'All linked readings are recorded.':'Record all five actual temperature readings in the table below before marking this check complete.'}</p>`:''}
+    ${q.temperature_period?bohInlineTemperatureSection(q.temperature_period):''}
     <div class="checklist-item-actions"><button class="btn checklist-mark-complete" type="button" data-action="checklist-toggle-complete" data-completed="false" data-eligible="${isEligible(q)}" data-temperature-ready="${linkedReadingsReady}" aria-pressed="false" ${linkedReadingsReady?'':'disabled'}>Mark complete</button><button class="btn danger" type="button" data-action="checklist-toggle-problem" aria-expanded="false">Report a problem</button></div>
     ${q.temperature?`<label class="field"><span>Measured temperature (°C) · required${q.min!==null||q.max!==null?` · approved range ${q.min===null?'—':e(q.min)} to ${q.max===null?'—':e(q.max)} °C`:''}</span><input type="number" step="any" inputmode="decimal" data-temperature required></label>`:''}
     ${q.note?'<label class="field"><span>Explanatory note · required by this approved check</span><textarea data-note maxlength="2000" required></textarea></label>':''}
@@ -388,7 +456,7 @@ function checklistForm(kind,version,questions){
   }).join('');
   return `<form class="checklist-entry-form" data-kind="${e(kind)}" data-version="${e(version.id)}" data-question-count="${questions.length}">
     <div class="checklist-toolbar"><button class="btn" type="button" data-action="checklist-mark-all" ${eligible?'':'disabled'}>Mark all routine checks complete</button><output class="checklist-progress" aria-live="polite">0 of ${questions.length} checks marked complete</output></div>
-    ${fields}<button class="btn primary checklist-submit" type="submit">Finish checks</button>
+    ${fields}<button class="btn primary checklist-submit" type="submit">Complete Checks</button>
   </form>`;
 }
 function updateChecklistProgress(form){
@@ -622,14 +690,46 @@ async function submitChecklist(form){
   const area=S.area,kind=form.dataset.kind,versions=await api(`/areas/${encodeURIComponent(area)}/checklists/${encodeURIComponent(kind)}`);
   const v=versions[0];
   if(!v||v.id!==form.dataset.version)throw new Error('Checklist changed. Reload the diary before submitting.');
-  const qs=v.questions.filter(due),answer={},failedItems=[];
+  const qs=v.questions.filter(due),answer={},failedItems=[],temperatures=[];
   for(let i=0;i<qs.length;i++){
     const q=qs[i],row=form.querySelector(`[data-question="${i}"]`);
     const checked=row.querySelector('[data-action="checklist-toggle-complete"]').dataset.completed==='true';
     const reported=row.dataset.problemActive==='true';
     const answerValue=reported?'No':checked?'Yes':null;
     if(q.mandatory&&!answerValue)throw new Error('Complete every required check or report a problem against the check that needs attention.');
-    if(q.temperature_period&&answerValue==='Yes'&&!temperatureReadingsDone(q.temperature_period))throw new Error('Record each linked opening or closing BOH temperature before completing this check.');
+    if(q.temperature_period){
+      const unitRows=row.querySelectorAll('.boh-inline-temperature[data-equipped="true"]');
+      const configuredRowCount=row.querySelectorAll('.boh-inline-temperature').length;
+      if(configuredRowCount!==5||unitRows.length!==5)throw new Error('All five BOH units need approved equipment mappings and limits before checks can be completed.');
+      for(const unit of unitRows){
+        const input=unit.querySelector('[data-temperature-input]');
+        const confirmation=unit.querySelector('[data-inline-confirm]');
+        const report=unit.querySelector('[data-inline-report]');
+        if(!input||input.value==='')throw new Error(`Enter an actual temperature for ${unit.querySelector('strong').textContent}.`);
+        if(!confirmation.checked)throw new Error(`Confirm that you have just measured ${unit.querySelector('strong').textContent}.`);
+        const temperature=input.valueAsNumber;
+        if(!Number.isFinite(temperature))throw new Error(`Enter a valid temperature for ${unit.querySelector('strong').textContent}.`);
+        if(Math.abs(temperature*10-Math.round(temperature*10))>1e-8)throw new Error('Temperature readings must use 0.1 °C increments.');
+        const min=unit.dataset.min===''?null:Number(unit.dataset.min),max=unit.dataset.max===''?null:Number(unit.dataset.max);
+        const outOfRange=(min!==null&&temperature<min)||(max!==null&&temperature>max);
+        if(outOfRange&&!report.checked)throw new Error(`The reading for ${unit.querySelector('strong').textContent} is outside its approved limits. Report a problem and record corrective action.`);
+        if(report.checked){
+          const exception={
+            problem:unit.querySelector('[data-inline-problem]').value,
+            affected:unit.querySelector('[data-inline-affected]').value,
+            follow_up:unit.querySelector('[data-inline-follow-up]').value,
+            follow_up_status:unit.querySelector('[data-inline-follow-status]').value,
+          };
+          const correctiveAction=unit.querySelector('[data-inline-action]').value;
+          if(!exception.problem.trim()||!exception.affected.trim()||!exception.follow_up.trim()||!correctiveAction.trim())throw new Error(`Complete the corrective-action fields for ${unit.querySelector('strong').textContent}.`);
+          temperatures.push({equipment_id:unit.dataset.equipment,temperature_c:temperature,reading_confirmed:true,exception,corrective_action:correctiveAction});
+          failedItems.push({question:`${unit.querySelector('strong').textContent} temperature`,exception,corrective_action:correctiveAction});
+        }else{
+          if(outOfRange)throw new Error(`The reading for ${unit.querySelector('strong').textContent} is outside limits and must be reported.`);
+          temperatures.push({equipment_id:unit.dataset.equipment,temperature_c:temperature,reading_confirmed:true});
+        }
+      }
+    }
     const a={answer:answerValue};
     let outOfRange=false;
     if(q.temperature){
@@ -656,6 +756,7 @@ async function submitChecklist(form){
     answer[q.id]=a;
   }
   const data={answers:answer};
+  if(temperatures.length)data.temperatures=temperatures;
   if(failedItems.length){
     data.exception={
       problem:`${failedItems.length} checklist item(s) reported; see the individual checks.`,
@@ -665,7 +766,8 @@ async function submitChecklist(form){
     };
   }
   const action=failedItems.length?'See the corrective action recorded against each failed check.':'';
-  const saved=await api(`/areas/${encodeURIComponent(area)}/records`,'POST',{activity:kind,checklist_version_id:v.id,data,corrective_action:action});
+  const submissionId=crypto.randomUUID();
+  const saved=await api(`/areas/${encodeURIComponent(area)}/records`,'POST',{activity:kind,checklist_version_id:v.id,data,corrective_action:action,submission_id:submissionId});
   S.screen='today';await render();message(`Checks recorded at ${ukTime(saved.submitted_at)}. ${saved.passed?'Satisfactory.':'Problem and corrective action recorded.'}`);
 }
 async function recordView(area){
@@ -1048,6 +1150,15 @@ async function action(button){
 }
 document.addEventListener('input',event=>{
   if(event.target.closest('#editor-form'))updateEditor(event.target);
+  if(event.target.matches('[data-temperature-input]')){
+    const row=event.target.closest('.boh-inline-temperature');
+    if(row){
+      const confirm=row.querySelector('[data-inline-confirm]');
+      if(confirm)confirm.checked=false;
+      updateTemperatureWheel(row);
+      updateInlineTemperatureState(row);
+    }
+  }
   if(event.target.matches('.temperature-form [data-temperature-input]')){
     event.target.form.elements.confirm_current_reading.checked=false;
     updateTemperatureWheel(event.target.form);
@@ -1057,6 +1168,8 @@ document.addEventListener('input',event=>{
 });
 document.addEventListener('change',event=>{
   if(event.target.closest('#editor-form'))updateEditor(event.target);
+  const inlineRow=event.target.closest('.boh-inline-temperature');
+  if(inlineRow&&(event.target.matches('[data-inline-confirm],[data-inline-report]')||event.target.matches('[data-temperature-input]')))updateInlineTemperatureState(inlineRow);
   if(event.target.matches('[name=report_problem]'))setExceptionVisibility(event.target.form,event.target.checked);
   if(event.target.matches('[name=confirm_current_reading]'))updateTemperatureFormState(event.target.form);
   updateDiaryExceptionFields(event.target);
@@ -1071,7 +1184,7 @@ document.addEventListener('keydown',event=>{
   const steps={ArrowUp:1,ArrowDown:-1,PageUp:10,PageDown:-10}[event.key];
   if(steps===undefined)return;
   event.preventDefault();
-  stepTemperature(wheel.closest('.temperature-form'),steps);
+  stepTemperature(wheel.closest('.temperature-form')||wheel.closest('.boh-inline-temperature'),steps);
 });
 document.addEventListener('pointerdown',event=>{
   const wheel=event.target.closest?.('[data-temperature-wheel]');
@@ -1087,7 +1200,7 @@ document.addEventListener('pointermove',event=>{
   const steps=Math.trunc((last-event.clientY)/26);
   if(!steps)return;
   event.preventDefault();
-  stepTemperature(wheel.closest('.temperature-form'),steps);
+  stepTemperature(wheel.closest('.temperature-form')||wheel.closest('.boh-inline-temperature'),steps);
   wheel.dataset.pointerY=String(last-steps*26);
 });
 for(const name of ['pointerup','pointercancel'])document.addEventListener(name,event=>{
@@ -1120,7 +1233,7 @@ document.addEventListener('click',async event=>{
   }
   const temperatureStep=event.target.closest('[data-temperature-step]');
   if(temperatureStep){
-    stepTemperature(temperatureStep.closest('.temperature-form'),Number(temperatureStep.dataset.temperatureStep));
+    stepTemperature(temperatureStep.closest('.temperature-form')||temperatureStep.closest('.boh-inline-temperature'),Number(temperatureStep.dataset.temperatureStep));
     return;
   }
   const nav=event.target.closest('[data-screen]');if(nav){event.preventDefault();S.editor=null;S.screen=nav.dataset.screen;await render();return;}

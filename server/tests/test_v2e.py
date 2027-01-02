@@ -148,8 +148,8 @@ def test_bistro_boh_temperature_row_requires_confirmation_limits_and_rejects_dup
     slots_url = '/api/areas/bistro-boh/temperature-slots'
     slots = client.get(slots_url, headers=headers(ctx['admin'])).json
     assert len(slots) == 5
-    assert sum(slot['slot_type'] == 'fridge' for slot in slots) == 4
-    assert sum(slot['slot_type'] == 'freezer' for slot in slots) == 1
+    assert sum(slot['slot_type'] == 'fridge' for slot in slots) == 3
+    assert sum(slot['slot_type'] == 'freezer' for slot in slots) == 2
 
     slot = next(item for item in slots if item['slot_id'] == 'fridge-1')
     mapping = {
@@ -192,6 +192,128 @@ def test_bistro_boh_temperature_row_requires_confirmation_limits_and_rejects_dup
         ).fetchone()
     assert row[0] is not None and row[1:3] == ('opening', slot['slot_id'])
     assert json.loads(row[3])['temperature_c'] == 8.0
+
+
+def test_inline_boh_one_completion_saves_five_temperatures_atomically(ctx):
+    client = ctx['client']
+    owner = ctx['admin']
+    reviewer = ctx['second_admin']
+
+    units = [
+        ('Meat Fridge', 'Fridge', 0, 5),
+        ('Veg Fridge', 'Fridge', 0, 5),
+        ('Cheese Fridge', 'Fridge', 0, 5),
+        ('Freezer 1', 'Freezer', -25, -15),
+        ('Freezer 2', 'Freezer', -25, -15),
+    ]
+    equipment_ids = {}
+    for name, category, low, high in units:
+        created = create_equipment(
+            client,
+            'bistro-boh',
+            owner,
+            reviewer,
+            {
+                'name': name,
+                'category': category,
+                'min_c': low,
+                'max_c': high,
+                'monitoring_frequency': 'twice daily',
+            },
+        )
+        assert created.status_code == 201
+        equipment_ids[name] = created.json['id']
+
+    slots = client.get('/api/areas/bistro-boh/temperature-slots', headers=headers(owner)).json
+    names = iter(('Meat Fridge', 'Veg Fridge', 'Cheese Fridge', 'Freezer 1', 'Freezer 2'))
+    slot_ids = iter(('fridge-1', 'fridge-2', 'fridge-3', 'freezer-1', 'freezer-2'))
+    for slot_id, name in zip(slot_ids, names):
+        mapped = client.post(
+            f'/api/areas/bistro-boh/temperature-slots/{slot_id}',
+            headers=headers(owner),
+            json={
+                'label': name,
+                'equipment_id': equipment_ids[name],
+                'confirmed': True,
+                'reason': 'Fictional practice mapping',
+            },
+        )
+        assert mapped.status_code == 204
+
+    opening_texts = [
+        'Equipment on and functioning; report faults.',
+        'Record opening fridge/freezer temperatures and check for faults or damage.',
+        'Correctly dosed cleaning chemicals and cloths available.',
+        'Hand soap and disposable blue rolls stocked.',
+        'Antibacterial treatment of food preparation surfaces before use.',
+        'Fridge contents in date.',
+        'Dry store checked.',
+    ]
+    questions = [{
+        'id': f'boh-inline-opening-{index + 1}',
+        'text': text,
+        'instructions': '',
+        'recurrence': 'daily',
+        'active': True,
+        'mandatory': True,
+        'temperature': False,
+        'temperature_period': 'opening' if index == 1 else None,
+        'note': False,
+        'photo': False,
+        'min': None,
+        'max': None,
+    } for index, text in enumerate(opening_texts)]
+    draft = client.post(
+        '/api/areas/bistro-boh/checklists/opening',
+        headers=headers(owner),
+        json={'base_version': 0, 'questions': questions, 'change': 'Fictional inline BOH opening proposal'},
+    )
+    assert draft.status_code == 202
+    approved = approve_draft(client, 'bistro-boh', draft.json['id'], owner, reviewer)
+    version_id = approved['id']
+    temperatures = [
+        {'equipment_id': equipment_ids['Meat Fridge'], 'temperature_c': 3.4, 'reading_confirmed': True},
+        {'equipment_id': equipment_ids['Veg Fridge'], 'temperature_c': 2.8, 'reading_confirmed': True},
+        {'equipment_id': equipment_ids['Cheese Fridge'], 'temperature_c': 4.1, 'reading_confirmed': True},
+        {'equipment_id': equipment_ids['Freezer 1'], 'temperature_c': -18.6, 'reading_confirmed': True},
+        {'equipment_id': equipment_ids['Freezer 2'], 'temperature_c': -19.2, 'reading_confirmed': True},
+    ]
+    answers = {question['id']: {'answer': 'Yes'} for question in questions}
+    payload = {
+        'activity': 'opening',
+        'checklist_version_id': version_id,
+        'submission_id': 'fictional-inline-opening-1',
+        'data': {'answers': answers, 'temperatures': temperatures},
+        'corrective_action': '',
+    }
+    outside = [dict(item) for item in temperatures]
+    outside[0]['temperature_c'] = 8.0
+    unreported_outside = {
+        **payload,
+        'submission_id': 'fictional-inline-opening-unreported',
+        'data': {'answers': answers, 'temperatures': outside},
+    }
+    assert client.post('/api/areas/bistro-boh/records', headers=headers(owner), json=unreported_outside).status_code == 400
+    saved = client.post('/api/areas/bistro-boh/records', headers=headers(owner), json=payload)
+    assert saved.status_code == 201, saved.json
+    assert saved.json['passed'] is True
+    retry = client.post('/api/areas/bistro-boh/records', headers=headers(owner), json=payload)
+    assert retry.status_code == 409
+
+    today = datetime.now().date().isoformat()
+    rows = client.get(
+        '/api/areas/bistro-boh/records',
+        headers=headers(owner),
+        query_string={'from': today, 'to': today},
+    ).json['records']
+    saved_temperatures = [row for row in rows if row['activity'] == 'temperature']
+    assert len(saved_temperatures) == 5
+    assert {row['data']['equipment_name_at_reading'] for row in saved_temperatures} == set(equipment_ids)
+    assert {round(row['data']['temperature_c'], 1) for row in saved_temperatures} >= {-18.6, -19.2}
+
+    missing = {**payload, 'submission_id': 'fictional-inline-opening-missing', 'data': {'answers': answers, 'temperatures': temperatures[:4]}}
+    assert client.post('/api/areas/bistro-boh/records', headers=headers(owner), json=missing).status_code == 400
+
 
 
 def test_creamery_batch_versions_configuration_links_and_roles(ctx):

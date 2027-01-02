@@ -516,12 +516,15 @@ def add_record(area):
     if not allowed(area,write=True): return fail('Forbidden',403)
     d=body(); activity=d.get('activity'); payload=d.get('data'); action=d.get('corrective_action','')
     if not isinstance(payload,dict) or not isinstance(action,str) or len(action)>2000: return fail('Invalid record')
+    submission_id=d.get('submission_id')
+    if submission_id is not None and (not isinstance(submission_id,str) or not string(submission_id,100)):
+        return fail('Invalid submission identifier')
     conn=db(); version=None; equipment=None
     temperature_slot_id=None; reading_day=None; reading_period=None
     if activity in ('opening','closing'):
         version=get_latest(conn,area,activity)
         if version is None or d.get('checklist_version_id')!=version['id']: return fail('Checklist missing or changed; refresh',409)
-        expected={'answers','exception'}
+        expected={'answers','exception','temperatures','submission_id'}
         if set(payload)-expected or 'answers' not in payload: return fail('Invalid checklist answers')
         result=checklist_result(version,payload['answers'])
         if result is None: return fail('Missing or invalid checklist answers')
@@ -557,6 +560,54 @@ def add_record(area):
             if result and 'exception' in payload: return fail('Satisfactory checks cannot include problem details')
         elif result and 'exception' in payload:
             return fail('Satisfactory checks cannot include problem details')
+        inline_temperatures=[]
+        if area=='bistro-boh':
+            temperatures=payload.get('temperatures')
+            if not isinstance(temperatures,list): return fail('Temperature readings are required',409)
+            seen_slots=set()
+            slots=conn.execute(
+                'SELECT s.slot_id,s.equipment_id,e.id,e.name,e.min_c,e.max_c,e.category,e.active,e.config_version_id '
+                'FROM bistro_boh_temperature_slots s JOIN equipment e ON e.id=s.equipment_id '
+                'WHERE s.confirmed=1',
+            ).fetchall()
+            if len(slots)!=5:
+                return fail('Confirm all five named BOH units before completing this checklist',409)
+            allowed_slots={slot['equipment_id']:slot for slot in slots}
+            if len(temperatures)!=5:
+                return fail('One fresh reading is required for each of the five BOH units')
+            for item in temperatures:
+                if not isinstance(item,dict) or set(item)-{'equipment_id','temperature_c','reading_confirmed','exception','corrective_action'}:
+                    return fail('Invalid BOH temperature reading')
+                slot_id=item.get('equipment_id')
+                if slot_id not in allowed_slots or slot_id in seen_slots:
+                    return fail('Each BOH unit requires exactly one reading')
+                seen_slots.add(slot_id)
+                unit=allowed_slots[slot_id]
+                if not isinstance(item.get('temperature_c'),(int,float)) or isinstance(item['temperature_c'],bool) or not math.isfinite(item['temperature_c']):
+                    return fail(f'Missing actual reading for {unit["name"]}')
+                temperature=item['temperature_c']
+                if abs(temperature*10-round(temperature*10))>1e-8:
+                    return fail('Temperature readings must use 0.1 °C increments')
+                if item.get('reading_confirmed') is not True:
+                    return fail(f'Confirm the fresh reading for {unit["name"]}')
+                if unit['active']!=1 or unit['config_version_id'] is None or (unit['min_c'] is None and unit['max_c'] is None):
+                    return fail(f'Approved temperature limits are missing for {unit["name"]}',409)
+                passed=(unit['min_c'] is None or temperature>=unit['min_c']) and (unit['max_c'] is None or temperature<=unit['max_c'])
+                exception=item.get('exception')
+                corrective=item.get('corrective_action','')
+                if not passed:
+                    if not valid_diary_exception(exception) or not string(corrective,2000):
+                        return fail(f'Problem details and corrective action are required for {unit["name"]}')
+                    result=False
+                elif exception is not None:
+                    return fail(f'Satisfactory reading cannot include a problem for {unit["name"]}')
+                inline_temperatures.append({
+                    'equipment':unit,
+                    'temperature':temperature,
+                    'passed':passed,
+                    'exception':exception,
+                    'corrective_action':corrective,
+                })
     elif activity=='temperature':
         allowed_fields={'equipment_id','temperature_c'}|({'exception'} if area in ('deli','bistro-boh') else set())
         if area=='bistro-boh':
@@ -598,6 +649,8 @@ def add_record(area):
     if not result and not string(action,2000): return fail('Corrective action is required')
     ident=uid(); conn.execute('BEGIN IMMEDIATE')
     try:
+        if submission_id and conn.execute('SELECT 1 FROM records WHERE submission_id=?',(submission_id,)).fetchone():
+            conn.rollback(); return fail('This completion has already been submitted',409)
         # Recheck the version after acquiring the write lock to avoid accepting a stale definition.
         if version and get_latest(conn,area,activity)['id']!=version['id']:
             conn.rollback(); return fail('Checklist changed; refresh',409)
@@ -607,23 +660,48 @@ def add_record(area):
                 conn.rollback(); return fail('Equipment changed; refresh',409)
         if activity in ('opening','closing'):
             if area=='bistro-boh':
-                for question in json.loads(version['questions']):
-                    if question.get('temperature_period') and payload['answers'].get(question['id'],{}).get('answer')=='Yes':
-                        period=question['temperature_period']
-                        slots=conn.execute(
-                            'SELECT slot_id,equipment_id FROM bistro_boh_temperature_slots WHERE confirmed=1 AND equipment_id IS NOT NULL',
-                        ).fetchall()
-                        if len(slots)!=5:
-                            conn.rollback();return fail('Confirm all four fridge rows and the freezer row before completing this checklist item',409)
-                        for slot in slots:
-                            if not conn.execute(
-                                'SELECT 1 FROM records WHERE area_id=? AND activity=\'temperature\' AND equipment_id=? AND temperature_slot_id=? AND reading_day=? AND reading_period=?',
-                                (area,slot['equipment_id'],slot['slot_id'],datetime.now(UK).date().isoformat(),period),
-                            ).fetchone():
-                                conn.rollback();return fail(f'Record the {period} reading for every confirmed BOH temperature row before completing this checklist item',409)
+                if inline_temperatures:
+                    period=activity
+                    reading_day=datetime.now(UK).date().isoformat()
+                    for inline in inline_temperatures:
+                        equipment=inline['equipment']
+                        slot=conn.execute(
+                            'SELECT slot_id FROM bistro_boh_temperature_slots WHERE equipment_id=? AND confirmed=1',
+                            (equipment['id'],),
+                        ).fetchone()
+                        if not slot:
+                            conn.rollback();return fail(f'Equipment row is not confirmed for {equipment["name"]}',409)
+                        if conn.execute(
+                            'SELECT 1 FROM records WHERE area_id=? AND activity=\'temperature\' AND equipment_id=? AND temperature_slot_id=? AND reading_day=? AND reading_period=?',
+                            (area,equipment['id'],slot['slot_id'],reading_day,period),
+                        ).fetchone():
+                            conn.rollback();return fail(f'{equipment["name"]} already has a saved {period} temperature for today',409)
+                        temperature_id=uid()
+                        temperature_payload={
+                            'equipment_id':equipment['id'],
+                            'temperature_c':inline['temperature'],
+                            'reading_period':period,
+                            'reading_confirmed':True,
+                            'temperature_slot_id':slot['slot_id'],
+                            'equipment_name_at_reading':equipment['name'],
+                            'limits_at_reading':{'min_c':equipment['min_c'],'max_c':equipment['max_c']},
+                            'equipment_config_version_id':equipment['config_version_id'],
+                        }
+                        if inline['exception'] is not None:
+                            temperature_payload['exception']=inline['exception']
+                        conn.execute(
+                            'INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,equipment_id,checklist_version_id,data,reading_day,reading_period,temperature_slot_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                            (temperature_id,area,'temperature',g.user['id'],g.user['display_name'],int(inline['passed']),
+                             inline['corrective_action'].strip(),equipment['id'],version['id'],
+                             dump(temperature_payload),reading_day,period,slot['slot_id']),
+                        )
+                        if not inline['passed']:
+                            submitted_at=conn.execute('SELECT submitted_at FROM records WHERE id=?',(temperature_id,)).fetchone()['submitted_at']
+                            capture_exception_alert(conn,area,temperature_id,'temperature',g.user['display_name'],submitted_at,temperature_payload,inline['corrective_action'].strip())
+                        audit(conn,g.user['id'],'record_created',temperature_id,area,{'activity':'temperature','linked_checklist':ident,'passed':inline['passed']})
         conn.execute(
-            'INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,equipment_id,checklist_version_id,data,reading_day,reading_period,temperature_slot_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            (ident,area,activity,g.user['id'],g.user['display_name'],int(result),action.strip(),equipment['id'] if equipment else None,version['id'] if version else None,dump(payload),reading_day,reading_period,temperature_slot_id),
+            'INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,equipment_id,checklist_version_id,data,reading_day,reading_period,temperature_slot_id,submission_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (ident,area,activity,g.user['id'],g.user['display_name'],int(result),action.strip(),equipment['id'] if equipment else None,version['id'] if version else None,dump(payload),reading_day,reading_period,temperature_slot_id,submission_id),
         )
         if not result:
             submitted_at=conn.execute('SELECT submitted_at FROM records WHERE id=?',(ident,)).fetchone()['submitted_at']
@@ -631,6 +709,8 @@ def add_record(area):
         audit(conn,g.user['id'],'record_created',ident,area,{'activity':activity,'passed':result}); conn.commit()
     except sqlite3.IntegrityError:
         conn.rollback()
+        if submission_id:
+            return fail('This completion or temperature reading has already been submitted',409)
         if activity=='temperature' and temperature_slot_id:
             return fail('This opening or closing temperature has already been saved today',409)
         raise
