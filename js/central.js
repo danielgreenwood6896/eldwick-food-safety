@@ -95,7 +95,6 @@ function setExceptionVisibility(container,visible){
   section.querySelectorAll('input,textarea,select').forEach(field=>{field.disabled=!visible;});
 }
 function updateDiaryExceptionFields(target){
-  if(target.matches('[data-temperature-input]'))updateTemperatureWheel(target.form);
   const temperature=target.closest('.temperature-form');
   if(temperature){
     const value=temperature.elements.temperature.valueAsNumber;
@@ -125,6 +124,15 @@ function updateDiaryExceptionFields(target){
 function exceptionData(form){
   return {problem:form.elements.problem.value,affected:form.elements.affected.value,follow_up:form.elements.follow_up.value,follow_up_status:form.elements.follow_up_status.value};
 }
+function updateTemperatureFormState(form){
+  const input=form?.elements.temperature;
+  const confirm=form?.elements.confirm_current_reading;
+  const submit=form?.querySelector('.temperature-save');
+  if(!input||!confirm||!submit)return;
+  const value=input.valueAsNumber;
+  const valid=Number.isFinite(value)&&Math.abs(value*10-Math.round(value*10))<=1e-8;
+  submit.disabled=!(valid&&confirm.checked);
+}
 function updateTemperatureWheel(form){
   const wheel=form?.querySelector('[data-temperature-wheel]');
   const input=form?.elements.temperature;
@@ -143,6 +151,7 @@ function updateTemperatureWheel(form){
     wheel.setAttribute('aria-valuenow',String(current));
     wheel.setAttribute('aria-valuetext',`${current.toFixed(1)} degrees Celsius`);
   }
+  updateTemperatureFormState(form);
 }
 function stepTemperature(form,steps){
   const input=form?.elements.temperature;
@@ -153,14 +162,19 @@ function stepTemperature(form,steps){
   input.value=(tenths/10).toFixed(1);
   input.dispatchEvent(new Event('input',{bubbles:true}));
 }
-function temperaturePicker(){
+function temperaturePicker(previousTemperature=null){
+  const initial=Number.isFinite(previousTemperature)?Math.round(previousTemperature*10)/10:null;
+  const selected=initial===null?'':initial.toFixed(1);
+  const label=initial===null?'Choose a temperature':`${initial.toFixed(1)} °C`;
+  const selectedValue=initial===null?'':` aria-valuenow="${initial}"`;
+  const accessibleValue=initial===null?'No temperature selected':`${initial.toFixed(1)} degrees Celsius`;
   return `<div class="temperature-picker">
-    <div class="temperature-wheel" data-temperature-wheel role="spinbutton" tabindex="0" aria-label="Measured temperature in degrees Celsius" aria-orientation="vertical" aria-valuetext="No temperature selected">
-      <span class="temperature-wheel-neighbour" data-wheel-offset="-2" aria-hidden="true"></span>
-      <span class="temperature-wheel-neighbour" data-wheel-offset="-1" aria-hidden="true"></span>
-      <strong class="temperature-wheel-current" data-wheel-current>Choose a temperature</strong>
-      <span class="temperature-wheel-neighbour" data-wheel-offset="1" aria-hidden="true"></span>
-      <span class="temperature-wheel-neighbour" data-wheel-offset="2" aria-hidden="true"></span>
+    <div class="temperature-wheel" data-temperature-wheel role="spinbutton" tabindex="0" aria-label="Measured temperature in degrees Celsius" aria-orientation="vertical"${selectedValue} aria-valuetext="${accessibleValue}">
+      <span class="temperature-wheel-neighbour" data-wheel-offset="-2" aria-hidden="true">${initial===null?'':`${(initial-.2).toFixed(1)} °C`}</span>
+      <span class="temperature-wheel-neighbour" data-wheel-offset="-1" aria-hidden="true">${initial===null?'':`${(initial-.1).toFixed(1)} °C`}</span>
+      <strong class="temperature-wheel-current" data-wheel-current>${label}</strong>
+      <span class="temperature-wheel-neighbour" data-wheel-offset="1" aria-hidden="true">${initial===null?'':`${(initial+.1).toFixed(1)} °C`}</span>
+      <span class="temperature-wheel-neighbour" data-wheel-offset="2" aria-hidden="true">${initial===null?'':`${(initial+.2).toFixed(1)} °C`}</span>
     </div>
     <div class="temperature-wheel-controls" aria-label="Temperature adjustment">
       <button class="btn" type="button" data-temperature-step="-10" aria-label="Decrease temperature by 1 degree">−1°</button>
@@ -171,7 +185,7 @@ function temperaturePicker(){
   </div>
   <p class="muted">Swipe up to increase or down to decrease. The wheel also works with arrow keys.</p>
   <details class="temperature-direct-entry"><summary>Type a temperature instead</summary>
-    <label class="field"><span>Temperature in °C</span><input type="number" step="0.1" inputmode="decimal" name="temperature" data-temperature-input></label>
+    <label class="field"><span>Temperature in °C</span><input type="number" step="0.1" inputmode="decimal" name="temperature" data-temperature-input value="${selected}"></label>
   </details>`;
 }
 function addDictationControls(){
@@ -255,7 +269,7 @@ function checklistForm(kind,version,questions){
     <button class="btn primary checklist-submit" type="submit">Complete Checks</button>
   </form>`;
 }
-function temperatureCard(item,records){
+function temperatureCard(item,records,lastTemperature){
   const history=records.filter(r=>r.activity==='temperature'&&r.equipment_id===item.id).sort((a,b)=>a.submitted_at.localeCompare(b.submitted_at));
   const required=diaryFrequencyCount(item.monitoring_frequency);
   const range=[item.min_c===null?null:Number(item.min_c),item.max_c===null?null:Number(item.max_c)];
@@ -264,13 +278,15 @@ function temperatureCard(item,records){
     ${required===null?`<p class="warn">The monitoring frequency is blank or not an explicit daily count. Ask a manager to verify the approved frequency; satisfactory sign-off is blocked until it is clear.</p>`:''}
     ${history.map(r=>`<p class="${r.passed?'pass':'fail'}">${e(r.data.temperature_c)} °C · ${e(ukTime(r.submitted_at))} · ${e(r.display_name)}${r.passed?'':` · Action: ${e(r.corrective_action)}`}</p>`).join('')}
     ${canWrite()&&(!required||history.length<required)?`<form class="diary-entry-form temperature-form" data-equipment="${e(item.id)}" data-min="${range[0]??''}" data-max="${range[1]??''}">
-      <p class="temperature-label">Measured temperature *</p>${temperaturePicker()}
+      <p class="temperature-label">Measured temperature *</p>${temperaturePicker(lastTemperature)}
+      <p class="muted temperature-confirm-hint">${Number.isFinite(lastTemperature)?'Starts from the last recorded reading. Check the thermometer; this value is not a new reading.':'No previous reading. Measure now using the thermometer.'}</p>
+      <label class="checkline temperature-confirm"><input type="checkbox" name="confirm_current_reading" required>I have just taken this reading from the thermometer.</label>
       <p class="fail temperature-limit-warning" hidden>Outside the approved limit — choose Report a Problem and record the corrective action.</p>
       <label class="checkline problem-toggle"><input type="checkbox" name="report_problem">Report a Problem</label>
       <div class="temperature-exception" hidden>
         <label class="field"><span>Immediate corrective action *</span><textarea name="action" maxlength="2000" required disabled></textarea></label>${exceptionFields()}
       </div>
-      <button class="btn primary" type="submit">Save reading</button></form>`:''}
+      <button class="btn primary temperature-save" type="submit" disabled>Save reading</button></form>`:''}
   </section>`;
 }
 function diaryProblemForm(){
@@ -326,9 +342,13 @@ async function todayView(area) {
     api(`/areas/${encodeURIComponent(area)}/schedule`),
   ]);
   const units=equipment.filter(x=>x.active&&(x.min_c!==null||x.max_c!==null));
+  const previousReadings=await Promise.all(units.map(async item=>[
+    item.id,(await api(`/areas/${encodeURIComponent(area)}/equipment/${encodeURIComponent(item.id)}/latest-temperature`)).temperature_c
+  ]));
+  const latestTemperatureByEquipment=Object.fromEntries(previousReadings);
   S.diaryEquipment=units;S.diaryRecords=records;
   const openingHtml=checklistCard('opening',opening,records),closingHtml=checklistCard('closing',closing,records);
-  const tempHtml=units.length?units.map(x=>temperatureCard(x,records)).join(''):'<section class="card warn"><h2>Temperature controls need configuration</h2><p>No active Deli equipment with an approved temperature limit is configured. An authorised manager must confirm the controls before satisfactory sign-off is available.</p></section>';
+  const tempHtml=units.length?units.map(x=>temperatureCard(x,records,latestTemperatureByEquipment[x.id])).join(''):'<section class="card warn"><h2>Temperature controls need configuration</h2><p>No active Deli equipment with an approved temperature limit is configured. An authorised manager must confirm the controls before satisfactory sign-off is available.</p></section>';
   const dueTasks=tasks.filter(t=>t.status!=='CLOSED');
   const taskHtml=dueTasks.length?`<section class="card"><h2>Other checks due today</h2>${dueTasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK${t.instructions?`<p>${e(t.instructions)}</p>`:''}${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete check</button>`:''}</article>`).join('')}</section>`:'<section class="card"><h2>Other checks due today</h2><p class="muted">No additional configured tasks are due today.</p></section>';
   const unresolved=incidents.filter(i=>!['RESOLVED','CLOSED'].includes(i.status));
@@ -797,10 +817,18 @@ async function action(button){
   }
   if(what==='print'){window.print();return;}
 }
-document.addEventListener('input',event=>{if(event.target.closest('#editor-form'))updateEditor(event.target);updateDiaryExceptionFields(event.target);});
+document.addEventListener('input',event=>{
+  if(event.target.closest('#editor-form'))updateEditor(event.target);
+  if(event.target.matches('.temperature-form [data-temperature-input]')){
+    event.target.form.elements.confirm_current_reading.checked=false;
+    updateTemperatureWheel(event.target.form);
+  }
+  updateDiaryExceptionFields(event.target);
+});
 document.addEventListener('change',event=>{
   if(event.target.closest('#editor-form'))updateEditor(event.target);
   if(event.target.matches('[name=report_problem]'))setExceptionVisibility(event.target.form,event.target.checked);
+  if(event.target.matches('[name=confirm_current_reading]'))updateTemperatureFormState(event.target.form);
   updateDiaryExceptionFields(event.target);
   if(event.target.id==='area-select'){
     if(!event.target.value){S.area='';S.editor=null;S.screen='areas';render();}
@@ -955,6 +983,7 @@ document.addEventListener('submit',async event=>{
     }else if(form.classList.contains('temperature-form')){
       const equipment=S.diaryEquipment.find(x=>x.id===form.dataset.equipment);
       if(!equipment)throw new Error('Equipment configuration changed. Reload the diary.');
+      if(!form.elements.confirm_current_reading.checked)throw new Error('Take a fresh thermometer reading and confirm it before saving.');
       const temperature=form.elements.temperature.valueAsNumber;
       if(!Number.isFinite(temperature)||Math.abs(temperature*10-Math.round(temperature*10))>1e-8)throw new Error('Choose or enter a temperature in 0.1 °C increments.');
       const failed=(equipment.min_c!==null&&temperature<equipment.min_c)||(equipment.max_c!==null&&temperature>equipment.max_c);

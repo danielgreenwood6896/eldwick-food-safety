@@ -199,6 +199,24 @@ def get_equipment(area):
     if not allowed(area): return fail('Forbidden',403)
     return jsonify([dict(r) for r in db().execute('SELECT * FROM equipment WHERE area_id=? ORDER BY name',(area,))])
 
+@operations.get('/areas/<area>/equipment/<ident>/latest-temperature')
+@auth
+def latest_equipment_temperature(area,ident):
+    if not allowed(area): return fail('Forbidden',403)
+    conn=db()
+    equipment=conn.execute('SELECT 1 FROM equipment WHERE id=? AND area_id=? AND active=1',(ident,area)).fetchone()
+    if not equipment: return fail('Equipment not found',404)
+    rows=conn.execute(
+        "SELECT data FROM records WHERE area_id=? AND activity='temperature' AND equipment_id=? ORDER BY submitted_at DESC,id DESC",
+        (area,ident),
+    )
+    for row in rows:
+        try: data=json.loads(row['data'])
+        except (TypeError,ValueError): continue
+        value=data.get('temperature_c') if isinstance(data,dict) else None
+        if number(value): return jsonify({'temperature_c':value})
+    return jsonify({'temperature_c':None})
+
 def equipment_fields(d, current=None):
     current=dict(current) if current else {}
     if set(d)-{'name','min_c','max_c','category','details','monitoring_frequency','assigned_user_id','active','change_reason'}: return None

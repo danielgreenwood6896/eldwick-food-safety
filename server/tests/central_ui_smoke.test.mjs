@@ -102,22 +102,34 @@ test('completed checklist answers are readable to staff with technical details r
 });
 
 test('Deli fridge readings use an accessible tenth-degree wheel with direct-entry fallback',async()=>{
-  const [script,styles,smoke]=await Promise.all([
+  const [script,operations,styles,smoke]=await Promise.all([
     readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
+    readFile(new URL('../../server/operations.py',import.meta.url),'utf8'),
     readFile(new URL('../../css/central.css',import.meta.url),'utf8'),
     readFile(new URL('./central_deli_diary_smoke.mjs',import.meta.url),'utf8')
   ]);
   const picker=script.slice(script.indexOf('function temperaturePicker'),script.indexOf('function addDictationControls'));
   assert.match(picker,/role="spinbutton"/);
-  assert.match(picker,/aria-valuetext="No temperature selected"/);
+  assert.match(picker,/accessibleValue=initial===null\?'No temperature selected'/);
+  assert.match(picker,/aria-valuetext="\$\{accessibleValue\}"/);
   assert.match(picker,/data-temperature-step="-10"/);
   assert.match(picker,/data-temperature-step="10"/);
   assert.match(picker,/step="0\.1" inputmode="decimal" name="temperature"/);
   assert.match(script,/function stepTemperature\(form,steps\)/);
   assert.match(script,/Math\.abs\(temperature\*10-Math\.round\(temperature\*10\)\)>1e-8/);
+  assert.match(script,/temperaturePicker\(lastTemperature\)/);
+  assert.match(script,/name="confirm_current_reading" required/);
+  assert.match(script,/I have just taken this reading from the thermometer/);
+  assert.match(script,/if\(!form\.elements\.confirm_current_reading\.checked\)throw new Error/);
+  assert.match(script,/form\.elements\.confirm_current_reading\.checked=false/);
+  assert.match(operations,/@operations\.get\('\/areas\/<area>\/equipment\/<ident>\/latest-temperature'\)/);
+  assert.match(operations,/area_id=\? AND activity='temperature' AND equipment_id=\? ORDER BY submitted_at DESC,id DESC/);
+  assert.match(operations,/if number\(value\): return jsonify\(\{'temperature_c':value\}\)/);
   assert.match(styles,/\.temperature-wheel\{[^}]*touch-action:none/);
   assert.match(smoke,/setTemperature\(-0\.1\)/);
   assert.match(smoke,/Out-of-range readings must show the existing safety warning/);
+  assert.match(smoke,/A previous value cannot be saved as a new reading without confirmation/);
+  assert.match(smoke,/Prefilling the previous reading must not create another record/);
 });
 
 test('smoke covers safe question removal and stale proposal refresh',async()=>{

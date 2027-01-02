@@ -74,6 +74,17 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
     assert.equal(selected.accessible,`${Number(value).toFixed(1)} degrees Celsius`);
     fields++;
   }
+  async function confirmTemperature() {
+    const enabled=await page.evaluate(()=>{
+      const form=document.querySelector('.temperature-form');
+      const checkbox=form?.elements.confirm_current_reading;
+      if(!checkbox)throw new Error('Expected an explicit current-reading confirmation.');
+      checkbox.checked=true;checkbox.dispatchEvent(new Event('change',{bubbles:true}));
+      return !form.querySelector('.temperature-save').disabled;
+    });
+    assert.equal(enabled,true,'A selected value becomes saveable only after explicit confirmation.');
+    fields++;
+  }
   async function completeChecklist(kind) {
     const bounds=await page.evaluate(kind=>{
       const button=document.querySelector(`.checklist-entry-form[data-kind="${kind}"] [type=submit]`);
@@ -112,7 +123,10 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
         wheelVisible:!!wheel&&wheel.width>0&&wheel.left>=0&&wheel.right<=innerWidth,
         wheelRole:picker?.querySelector('[data-temperature-wheel]')?.getAttribute('role'),
         controlHeights:controls,
-        fallbackStep:picker?.querySelector('[data-temperature-input]')?.step
+        fallbackStep:picker?.querySelector('[data-temperature-input]')?.step,
+        initialValue:picker?.querySelector('[data-temperature-input]')?.value,
+        confirmationRequired:document.querySelector('.temperature-form [name=confirm_current_reading]')?.required,
+        saveInitiallyDisabled:document.querySelector('.temperature-save')?.disabled
       };
     });
     assert.ok(result.documentWidth<=result.viewport+1,`No horizontal overflow at ${width}px`);
@@ -123,6 +137,9 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
     assert.equal(result.controlHeights.length,4);
     assert.ok(result.controlHeights.every(height=>height>=44),`Temperature controls must be touch-sized at ${width}px`);
     assert.equal(result.fallbackStep,'0.1');
+    assert.equal(result.initialValue,'','No previous reading should leave the selector unselected.');
+    assert.equal(result.confirmationRequired,true);
+    assert.equal(result.saveInitiallyDisabled,true);
     return result;
   }
   async function checkCompletedLayout(width,height) {
@@ -173,9 +190,21 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
   await fill('What went wrong? *','Fictional temperature above the approved limit.');
   await fill('Affected food or equipment (enter “None known” if none) *','Synthetic Deli fridge and contents.');
   await fill('Follow-up / next step *','Manager to verify disposition and recheck.');
+  await confirmTemperature();
   await click('button','Save reading');
   await wait(()=>[...document.querySelectorAll('.temperature-card p.fail')].some(item=>item.textContent.includes('8 °C')));
+  const remembered=await page.evaluate(()=>({
+    value:document.querySelector('.temperature-form')?.elements.temperature.valueAsNumber,
+    confirmed:document.querySelector('.temperature-form')?.elements.confirm_current_reading.checked,
+    saveDisabled:document.querySelector('.temperature-save')?.disabled,
+    recordedCount:document.querySelectorAll('.temperature-card > p.pass,.temperature-card > p.fail').length
+  }));
+  assert.equal(remembered.value,8,'The next reading starts from the same equipment’s latest recorded value.');
+  assert.equal(remembered.confirmed,false,'A previous value is never pre-confirmed.');
+  assert.equal(remembered.saveDisabled,true,'A previous value cannot be saved as a new reading without confirmation.');
+  assert.equal(remembered.recordedCount,1,'Prefilling the previous reading must not create another record.');
   await setTemperature(4);
+  await confirmTemperature();
   await click('button','Save reading');
   await wait(()=>!document.querySelector('.temperature-form'));
   await markChecklist('closing');await measureChecklist('closing','4');await completeChecklist('closing');

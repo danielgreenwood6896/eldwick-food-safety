@@ -187,6 +187,12 @@ record. Equipment monitoring readings remain their own configured records.
 Staff-side screens do not expose administration; backend role and area guards
 remain authoritative.
 
+Bistro Front of House opening and closing checklists are area-scoped, versioned
+controls. Publishing their revised questions preserves earlier checklist
+versions and completed records. The Deli temperature selector may start with
+the latest valid reading for that same equipment, but always requires a fresh
+thermometer confirmation; prefilled values are never submitted automatically.
+
 ## V2 accountability reviews
 
 The central development server separates accountability into three levels:

@@ -1,7 +1,9 @@
 """Focused API tests for the Deli daily diary pilot."""
 pytest_plugins = ('server.tests.test_backend',)
 
-from datetime import datetime
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from server.tests.test_backend import headers, password
@@ -57,6 +59,55 @@ def create_daily_controls(client, ctx, frequency='twice daily'):
     opening = create_deli_checklist(client, ctx['tokens']['manager'], ctx['admin'], 'opening')
     closing = create_deli_checklist(client, ctx['tokens']['manager'], ctx['admin'], 'closing')
     return equipment.json['id'], opening, closing
+
+
+def test_latest_equipment_temperature_is_valid_and_scoped_to_that_equipment(ctx):
+    client, admin = ctx['client'], ctx['admin']
+    manager = ctx['tokens']['manager']
+    staff = create_deli_staff(client, admin)
+    fridge = create_equipment(client, 'deli', manager, admin, {
+        'name': 'Synthetic latest-reading fridge', 'category': 'Fridge',
+        'min_c': 0, 'max_c': 5, 'monitoring_frequency': 'twice daily',
+    }).json['id']
+    freezer = create_equipment(client, 'deli', manager, admin, {
+        'name': 'Synthetic latest-reading freezer', 'category': 'Freezer',
+        'min_c': -25, 'max_c': -15, 'monitoring_frequency': 'twice daily',
+    }).json['id']
+    empty = create_equipment(client, 'deli', manager, admin, {
+        'name': 'Synthetic unmeasured equipment', 'category': 'Fridge',
+        'min_c': 0, 'max_c': 5, 'monitoring_frequency': 'twice daily',
+    }).json['id']
+
+    def save(equipment, temperature):
+        response = client.post('/api/areas/deli/records', headers=headers(staff), json={
+            'activity': 'temperature',
+            'data': {'equipment_id': equipment, 'temperature_c': temperature},
+        })
+        assert response.status_code == 201
+
+    save(fridge, 4.1)
+    save(freezer, -19.0)
+    save(freezer, -18.6)
+    with sqlite3.connect(ctx['path']) as conn:
+        user_id = conn.execute(
+            "SELECT id FROM users WHERE email='deli-staff@example.test'",
+        ).fetchone()[0]
+        future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        conn.execute(
+            'INSERT INTO records(id,area_id,activity,user_id,display_name,submitted_at,passed,equipment_id,data) VALUES(?,?,?,?,?,?,?,?,?)',
+            ('synthetic-invalid-temperature', 'deli', 'temperature', user_id, 'Synthetic Deli staff', future, 1, freezer, json.dumps({'temperature_c': 'invalid'})),
+        )
+
+    def latest(area, equipment):
+        return client.get(
+            f'/api/areas/{area}/equipment/{equipment}/latest-temperature',
+            headers=headers(staff),
+        )
+
+    assert latest('deli', freezer).json == {'temperature_c': -18.6}
+    assert latest('deli', fridge).json == {'temperature_c': 4.1}
+    assert latest('deli', empty).json == {'temperature_c': None}
+    assert latest('bistro-boh', freezer).status_code == 403
 
 
 def test_deli_satisfactory_day_signoff_and_area_isolation(ctx):
