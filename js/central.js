@@ -2,7 +2,7 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const names = {'bistro-foh':'Bistro Front of House','bistro-boh':'Bistro Back of House','deli':'The Deli','creamery':'Eldwick Creamery'};
-const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[],weeklyPeriodStart:'',fourWeeklyPeriodStart:'',practiceName:'',practicePin:''};
+const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[],diaryTemperatureSlots:[],weeklyPeriodStart:'',fourWeeklyPeriodStart:'',practiceName:'',practicePin:''};
 const label = id => names[id] || id;
 const isManager = () => S.user && ['admin','manager'].includes(S.user.role);
 const canWrite = () => S.user && ['admin','manager','staff'].includes(S.user.role);
@@ -49,17 +49,132 @@ async function recordsFor(area,from,to) {
   }
   throw new Error('Report pagination limit reached. Narrow the date range.');
 }
+function bohTemperatureForm(slot,item,period,lastTemperature,records){
+  const entry=records.find(record=>record.activity==='temperature'&&record.temperature_slot_id===slot.slot_id&&record.reading_day===ukToday()&&record.reading_period===period);
+  if(entry)return `<div class="temperature-slot-reading"><strong>${e(entry.data.temperature_c)} °C</strong><span>${e(ukTime(entry.submitted_at))} · ${e(entry.display_name)} · ${entry.passed?'Within approved limits':'Problem recorded'}</span>${entry.corrective_action?`<span>Action: ${e(entry.corrective_action)}</span>`:''}</div>`;
+  if(!slot.confirmed||!item||!item.active||!item.config_version_id)return '<p class="warn">Provisional mapping: an authorised manager must confirm the actual configured equipment before recording.</p>';
+  const range=[item.min_c===null?null:Number(item.min_c),item.max_c===null?null:Number(item.max_c)];
+  return `<form class="diary-entry-form temperature-form" data-equipment="${e(item.id)}" data-min="${range[0]??''}" data-max="${range[1]??''}" data-reading-period="${period}" data-temperature-slot="${e(slot.slot_id)}">
+    <p class="temperature-label">${period==='opening'?'Opening':'Closing'} reading · ${e(slot.label)}</p>${temperaturePicker(lastTemperature)}
+    <p class="muted">${Number.isFinite(lastTemperature)?`Last saved ${e(lastTemperature)} °C is preselected, not a fresh measurement.`:'No previous reading; take a thermometer reading now.'}</p>
+    <label class="checkline temperature-confirm"><input type="checkbox" name="confirm_current_reading" required>I have just taken this reading from the thermometer.</label>
+    <p class="fail temperature-limit-warning" hidden>Outside the approved limit — choose Report a Problem and record the corrective action.</p>
+    <label class="checkline problem-toggle"><input type="checkbox" name="report_problem">Report a Problem</label>
+    <div class="temperature-exception" hidden><label class="field"><span>Immediate corrective action *</span><textarea name="action" maxlength="2000" required disabled></textarea></label>${exceptionFields()}</div>
+    <button class="btn primary temperature-save" type="submit" disabled>Save ${period} reading</button></form>`;
+}
+function bistroTemperatureTable(slots,equipment,records,lastByEquipment){
+  const rows=slots.map(slot=>{
+    const item=equipment.find(value=>value.id===slot.equipment_id);
+    const choices=equipment.filter(value=>value.active&&value.config_version_id&&(slot.slot_type==='fridge'?/fridge|chiller|cooler/i.test(value.category||''):/freezer/i.test(value.category||'')));
+    const mappingForm=isManager()?`<details class="temperature-slot-config"><summary>Configure this row</summary><form class="boh-temperature-slot-form" data-slot="${e(slot.slot_id)}">
+      <label class="field"><span>Row label</span><input name="label" maxlength="200" value="${e(slot.label)}" required></label>
+      <label class="field"><span>Configured ${e(slot.slot_type)} equipment</span><select name="equipment_id"><option value="">Not linked</option>${choices.map(choice=>`<option value="${e(choice.id)}" ${choice.id===slot.equipment_id?'selected':''}>${e(choice.name)} · ${e(choice.category)}</option>`).join('')}</select></label>
+      <label class="checkline"><input type="checkbox" name="confirmed" ${slot.confirmed?'checked':''}>I have confirmed this is the actual unit on the paper table</label>
+      <label class="field"><span>Reason for mapping change</span><textarea name="reason" maxlength="2000" required></textarea></label>
+      <button class="btn small" type="submit">Save row mapping</button></form></details>`:'';
+    const state=slot.confirmed&&item?.active&&item?.config_version_id
+      ?`Linked to ${e(item.name)} · approved limits ${item.min_c===null?'—':e(item.min_c)} to ${item.max_c===null?'—':e(item.max_c)} °C`
+      :`<span class="warn">${e(slot.label)} · not confirmed</span>`;
+    return `<tr><th scope="row">${e(slot.label)}<small class="temperature-slot-equipment">${state}</small>${mappingForm}</th><td>${slot.confirmed&&item?bohTemperatureForm(slot,item,'opening',lastByEquipment[item.id],records):'<p class="muted">Awaiting confirmed mapping</p>'}</td><td>${slot.confirmed&&item?bohTemperatureForm(slot,item,'closing',lastByEquipment[item.id],records):'<p class="muted">Awaiting confirmed mapping</p>'}</td></tr>`;
+  }).join('');
+  return `<section class="card spaced-top"><h2>Bistro BOH fridge and freezer temperatures</h2><p class="muted">Paper-table rows are provisional until an authorised manager links and confirms each actual configured unit. Each opening and closing measurement is recorded once and re-used in reports.</p><div class="temperature-table-wrap"><table class="temperature-table"><thead><tr><th>Equipment row</th><th>Opening</th><th>Closing</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+function batchDataForm(config){
+  const fields=config?.fields||[],stages=config?.stages||[];
+  const custom=fields.map(field=>`<label class="field"><span>${e(field.label)}${field.required?' *':''}</span><input name="custom-${e(field.id)}" type="${field.type==='date'?'date':field.type==='datetime'?'datetime-local':['number','temperature','ph'].includes(field.type)?'number':'text'}" ${['number','temperature','ph'].includes(field.type)?'step="any"':''} ${field.required?'required':''}></label>`).join('');
+  const stageFields=stages.map(stage=>`<fieldset class="batch-stage"><legend>${e(stage.label)}</legend><input type="hidden" name="stage-id" value="${e(stage.id)}"><label class="field"><span>Status</span><select name="stage-status"><option value="not_started">Not started</option><option value="in_progress">In progress</option><option value="recorded">Recorded</option><option value="not_applicable">Not applicable</option></select></label><div class="grid2"><label class="field"><span>Actual start time (optional)</span><input type="datetime-local" name="stage-start"></label><label class="field"><span>Actual end time (optional)</span><input type="datetime-local" name="stage-end"></label></div><label class="field"><span>Observation</span><textarea name="stage-notes" maxlength="2000"></textarea></label></fieldset>`).join('');
+  return `<form id="creamery-batch-form" class="operational-form"><h3>New Creamery batch record</h3><p class="muted">Infrastructure only: use the actual makesheet when supplied. No recipe, processing limits or production instructions are provided here.</p>
+    <div class="grid2"><label class="field"><span>Batch number *</span><input name="batch_number" maxlength="100" required></label><label class="field"><span>Product *</span><input name="product" maxlength="200" required></label><label class="field"><span>Make date *</span><input name="make_date" type="date" required></label><label class="field"><span>Responsible cheesemaker *</span><input name="responsible_cheesemaker" maxlength="200" required></label><label class="field"><span>Milk source *</span><input name="milk_source" maxlength="300" required></label><label class="field"><span>Milk quantity *</span><input name="milk_quantity" type="number" min="0.001" step="any" required></label><label class="field"><span>Milk unit *</span><input name="milk_unit" maxlength="40" required></label><label class="field"><span>Milk intake traceability reference *</span><input name="milk_intake_reference" maxlength="200" required></label></div>
+    <label class="field"><span>Makesheet reference (optional until supplied)</span><input name="makesheet_reference" maxlength="500"></label>
+    ${custom?`<fieldset><legend>Configured additional fields</legend>${custom}</fieldset>`:''}
+    ${stageFields?`<fieldset><legend>Configured processing stages</legend>${stageFields}</fieldset>`:'<p class="muted">No processing stages are configured. Add names from the makesheet when available.</p>'}
+    <details class="batch-data-details"><summary>Measurements, additions, salting, yield and observations</summary>
+      <label class="field"><span>Actual temperature / pH / other measurements (JSON list)</span><textarea name="measurements">[]</textarea></label>
+      <label class="field"><span>Cultures, rennet and other additions (JSON list)</span><textarea name="additions">[]</textarea></label>
+      <label class="field"><span>Salting observations (JSON list)</span><textarea name="salting">[]</textarea></label>
+      <div class="grid2"><label class="field"><span>Yield quantity</span><input name="yield_quantity" type="number" min="0" step="any"></label><label class="field"><span>Yield unit</span><input name="yield_unit" maxlength="40"></label></div>
+      <label class="field"><span>Maturation observations (JSON list)</span><textarea name="maturation_observations">[]</textarea></label>
+      <label class="field"><span>Deviations (JSON list)</span><textarea name="deviations">[]</textarea></label>
+      <label class="field"><span>Corrective actions (JSON list)</span><textarea name="corrective_actions">[]</textarea></label>
+    </details>
+    <label class="field"><span>Batch record status</span><select name="status"><option value="in_progress">In progress</option><option value="on_hold">On hold</option><option value="awaiting_review">Awaiting review</option></select></label>
+    <button class="btn primary" type="submit">Save batch record</button></form>`;
+}
+function creameryBatchSection(batches,configs){
+  const config=configs[0]||null;
+  const configForm=isManager()?`<details class="card"><summary>Configure batch fields and stages</summary><p class="muted">Use only field and stage names supported by Daniel’s makesheet. This configuration does not define a recipe or production procedure.</p><form id="creamery-batch-config-form" data-base-version="${config?.version||0}">
+    <label class="field"><span>Additional fields (JSON list of {id,label,type,required})</span><textarea name="fields" required>${e(JSON.stringify(config?.fields||[],null,2))}</textarea></label>
+    <label class="field"><span>Processing stages (JSON list of {id,label})</span><textarea name="stages" required>${e(JSON.stringify(config?.stages||[],null,2))}</textarea></label>
+    <label class="field"><span>Change reason</span><textarea name="change_note" maxlength="2000" required></textarea></label>
+    <button class="btn primary" type="submit">Save new configuration version</button></form></details>`:'';
+  const records=batches.length?batches.map(batch=>`<article class="record-entry creamery-batch" id="batch-${e(batch.id)}"><h3>${e(batch.record.product)} · ${e(batch.batch_number)}</h3><p>${e(batch.record.make_date)} · ${e(batch.record.responsible_cheesemaker)} · ${e(batch.record.status)} · Version ${e(batch.version)}</p><p class="muted">Saved by ${e(batch.recorded_by)} at ${e(ukTime(batch.recorded_at))}</p><button class="btn small" type="button" data-action="creamery-batch-history" data-id="${e(batch.id)}">View versions and linked records</button><div class="batch-history-content"></div>
+    ${canWrite()?`<details><summary>Append a corrected batch version</summary><form class="creamery-batch-revision-form" data-batch="${e(batch.id)}" data-base-version="${e(batch.version)}"><label class="field"><span>Full revised record (JSON)</span><textarea name="record" required>${e(JSON.stringify(batch.record,null,2))}</textarea></label><button class="btn small" type="submit">Save new version</button></form></details>`:''}
+    <details><summary>Link a makesheet, SFBB or inspection record</summary><form class="creamery-batch-link-form" data-batch="${e(batch.id)}"><label class="field"><span>Link type</span><select name="link_type"><option value="makesheet">Makesheet</option><option value="sfbb_record">SFBB record</option><option value="inspection_record">Inspection record</option></select></label><label class="field"><span>Reference / description</span><input name="reference" maxlength="500" required></label><label class="field"><span>Linked record ID (required for SFBB records; optional for inspection records)</span><input name="linked_record_id" maxlength="200"></label><button class="btn small" type="submit">Add link</button></form></details></article>`).join(''):'<p class="muted">No batch records yet.</p>';
+  return `<section class="card creamery-batches"><h2>Makesheet-linked batch records</h2><p>Batch production records are separate from routine daily checks. Measurements and linked SFBB records are recorded once, with server timestamps and named authors.</p>${configForm}${canWrite()?batchDataForm(config):''}<h3>Existing batches</h3>${records}</section>`;
+}
+function batchPayload(form,config){
+  const parse=(name)=>{try{return JSON.parse(form.elements[name].value);}catch(error){if(error instanceof SyntaxError)throw new Error(`${name.replaceAll('_',' ')} must be valid JSON.`);throw error;}};
+  const dateTime=(value)=>value?new Date(value).toISOString():null;
+  const custom_fields={};
+  for(const field of config?.fields||[]){
+    const input=form.elements[`custom-${field.id}`];
+    if(!input)continue;
+    custom_fields[field.id]=input.value===''?null:['number','temperature','ph'].includes(field.type)?input.valueAsNumber:field.type==='datetime'&&input.value?dateTime(input.value):input.value;
+  }
+  const processing_stages=[...form.querySelectorAll('.batch-stage')].map(stage=>({
+    stage_id:stage.querySelector('[name="stage-id"]').value,
+    status:stage.querySelector('[name="stage-status"]').value,
+    notes:stage.querySelector('[name="stage-notes"]').value,
+    started_at:dateTime(stage.querySelector('[name="stage-start"]').value),
+    completed_at:dateTime(stage.querySelector('[name="stage-end"]').value),
+  }));
+  const quantity=form.elements.yield_quantity.value;
+  return {
+    batch_number:form.elements.batch_number.value,product:form.elements.product.value,make_date:form.elements.make_date.value,
+    responsible_cheesemaker:form.elements.responsible_cheesemaker.value,milk_source:form.elements.milk_source.value,
+    milk_quantity:form.elements.milk_quantity.valueAsNumber,milk_unit:form.elements.milk_unit.value,
+    milk_intake_reference:form.elements.milk_intake_reference.value,measurements:parse('measurements'),additions:parse('additions'),
+    processing_stages,salting:parse('salting'),yield:quantity===''?null:{quantity:Number(quantity),unit:form.elements.yield_unit.value},
+    maturation_observations:parse('maturation_observations'),deviations:parse('deviations'),corrective_actions:parse('corrective_actions'),
+    status:form.elements.status.value,custom_fields,makesheet_reference:form.elements.makesheet_reference.value,
+  };
+}
+function batchHistoryHtml(detail){
+  return `<section class="batch-history"><h4>Recorded versions</h4>${detail.versions.map(version=>`<article class="record-entry"><strong>Version ${e(version.version)}</strong> · ${e(ukTime(version.recorded_at))} · ${e(version.recorded_by)}<pre>${e(JSON.stringify(version.record,null,2))}</pre></article>`).join('')}<h4>Linked records</h4>${detail.links.length?`<ul>${detail.links.map(link=>`<li>${e(link.link_type)} · ${e(link.reference)} · ${e(link.linked_by_name)} · ${e(ukTime(link.linked_at))}</li>`).join('')}</ul>`:'<p>No linked records yet.</p>'}</section>`;
+}
 async function legacyTodayView(area) {
   const today=ukToday();
   const [opening,closing,records,tasks,schedule]=await Promise.all(['opening','closing'].map(k=>api(`/areas/${encodeURIComponent(area)}/checklists/${k}`)).concat([recordsFor(area,today,today),api(`/areas/${encodeURIComponent(area)}/tasks/today`),api(`/areas/${encodeURIComponent(area)}/schedule`)]));
   const checklist=(kind,versions)=>checklistCard(kind,versions,records);
+  S.diaryRecords=records;
+  S.diaryTemperatureSlots=[];
+  let temperatureHtml='',creameryHtml='';
+  if(area==='bistro-boh'){
+    const [slots,equipment]=await Promise.all([
+      api('/areas/bistro-boh/temperature-slots'),
+      api('/areas/bistro-boh/equipment'),
+    ]);
+    S.diaryTemperatureSlots=slots;
+    S.diaryEquipment=equipment;
+    const mapped=slots.filter(slot=>slot.equipment_id).map(slot=>slot.equipment_id);
+    const readings=await Promise.all([...new Set(mapped)].map(async id=>[id,(await api(`/areas/bistro-boh/equipment/${encodeURIComponent(id)}/latest-temperature`)).temperature_c]));
+    temperatureHtml=bistroTemperatureTable(slots,equipment,records,Object.fromEntries(readings));
+  }
+  if(area==='creamery'){
+    const [batches,configs]=await Promise.all([
+      api('/areas/creamery/batches'),
+      api('/areas/creamery/batch-configuration'),
+    ]);
+    creameryHtml=creameryBatchSection(batches,configs);
+  }
   const weekday=new Date(today+'T12:00:00Z').getUTCDay();
   const closedByWeekday=schedule.closed_weekdays.includes((weekday+6)%7);
   const closedPeriod=schedule.closure_periods?.find(p=>p.active&&p.start_day<=today&&p.end_day>=today);
   const closed=closedByWeekday||schedule.holidays.includes(today)||Boolean(closedPeriod);
   const reopenYesterday=closedPeriod?false:false;
   const closureBanner=closed?`<section class="card warn"><h2>Closed</h2><p>${e(closedPeriod?.reason||'Area closure')}</p><p>Routine checks are not overdue while the area is closed. Approved monitoring remains mandatory where equipment or food is in use.</p></section>`:'';
-  return `${heading('Today',`UK date: ${today}`)}${closureBanner}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div><section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">UK deadlines and completion status. A closed area cannot accept task completions.</p>${tasks.length?tasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK ${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete task</button>`:''}</article>`).join(''):'<p>No tasks due today.</p>'}</section>`;
+  return `${heading('Today',`UK date: ${today}`)}${closureBanner}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div>${temperatureHtml}${creameryHtml}<section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">UK deadlines and completion status. A closed area cannot accept task completions.</p>${tasks.length?tasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK ${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete task</button>`:''}</article>`).join(''):'<p>No tasks due today.</p>'}</section>`;
 }
 const adminScreens=[
   ['checklists','Safe methods & checklists'],['incidents','Incidents'],['weekly-reviews','Weekly reviews'],['approvals','Safety approvals'],
@@ -251,23 +366,86 @@ function checklistCard(kind,versions,records){
   </section>`;
 }
 function checklistForm(kind,version,questions){
-  const fields=questions.map((q,i)=>`<fieldset class="question-row checklist-item" data-question="${i}"><legend><b>${e(q.text)}</b></legend>${q.instructions?`<p>${e(q.instructions)}</p>`:''}
-    <label class="checkline"><input type="checkbox" data-answer ${q.mandatory?'data-mandatory="true"':''}>Completed satisfactorily${q.mandatory?' · required':''}</label>
+  const isEligible=q=>!q.temperature&&!q.temperature_period&&!q.note&&!q.photo&&q.min==null&&q.max==null&&!q.safety_critical;
+  const eligible=questions.filter(isEligible).length;
+  const fields=questions.map((q,i)=>{
+    const linkedReadingsReady=q.temperature_period?temperatureReadingsDone(q.temperature_period):true;
+    return `<fieldset class="question-row checklist-item" data-question="${i}" data-problem-active="false"><legend><b>${e(q.text)}</b></legend>${q.instructions?`<p>${e(q.instructions)}</p>`:''}
+    ${q.temperature_period?`<p class="muted checklist-temperature-link">${linkedReadingsReady?'All linked readings are recorded.':'Record all five actual temperature readings in the table below before marking this check complete.'}</p>`:''}
+    <div class="checklist-item-actions"><button class="btn checklist-mark-complete" type="button" data-action="checklist-toggle-complete" data-completed="false" data-eligible="${isEligible(q)}" data-temperature-ready="${linkedReadingsReady}" aria-pressed="false" ${linkedReadingsReady?'':'disabled'}>Mark complete</button><button class="btn danger" type="button" data-action="checklist-toggle-problem" aria-expanded="false">Report a problem</button></div>
     ${q.temperature?`<label class="field"><span>Measured temperature (°C) · required${q.min!==null||q.max!==null?` · approved range ${q.min===null?'—':e(q.min)} to ${q.max===null?'—':e(q.max)} °C`:''}</span><input type="number" step="any" inputmode="decimal" data-temperature required></label>`:''}
     ${q.note?'<label class="field"><span>Explanatory note · required by this approved check</span><textarea data-note maxlength="2000" required></textarea></label>':''}
     ${q.photo?'<label class="field"><span>Photograph · required by this approved check (PNG, JPEG, GIF or WebP; max 2 MB)</span><input type="file" data-photo accept="image/png,image/jpeg,image/gif,image/webp" required></label>':''}
-  </fieldset>`).join('');
-  return `<form class="checklist-entry-form" data-kind="${e(kind)}" data-version="${e(version.id)}">${fields}
-    <label class="checkline problem-toggle"><input type="checkbox" name="report_problem">Report a Problem</label>
-    <div class="diary-exception-fields" hidden>
-      <label class="field"><span>What went wrong? *</span><textarea name="problem" maxlength="2000" required disabled></textarea></label>
-      <label class="field"><span>Affected food or equipment (enter “None known” if none) *</span><input name="affected" maxlength="1000" required disabled></label>
-      <label class="field"><span>Immediate corrective action *</span><textarea name="action" maxlength="2000" required disabled></textarea></label>
-      <label class="field"><span>Follow-up / next step *</span><textarea name="follow_up" maxlength="2000" required disabled></textarea></label>
-      <label class="field"><span>Follow-up status</span><select name="follow_up_status" required disabled><option value="completed">Immediate issue dealt with; no outstanding follow-up</option><option value="outstanding">Outstanding — manager follow-up required</option></select></label>
+    <div class="check-problem-fields" data-check-problem hidden>
+      <label class="field"><span>What went wrong? *</span><textarea data-problem maxlength="2000" required disabled></textarea></label>
+      <label class="field"><span>Affected food or equipment (enter “None known” if none) *</span><input data-affected maxlength="1000" required disabled></label>
+      <label class="field"><span>Immediate corrective action *</span><textarea data-corrective-action maxlength="2000" required disabled></textarea></label>
+      <label class="field"><span>Follow-up / next step *</span><textarea data-follow-up maxlength="2000" required disabled></textarea></label>
+      <label class="field"><span>Follow-up status</span><select data-follow-up-status required disabled><option value="completed">Immediate issue dealt with; no outstanding follow-up</option><option value="outstanding">Outstanding — manager follow-up required</option></select></label>
+      <button class="btn small" type="button" data-action="checklist-clear-problem" hidden>Clear this problem report</button>
     </div>
-    <button class="btn primary checklist-submit" type="submit">Complete Checks</button>
+  </fieldset>`;
+  }).join('');
+  return `<form class="checklist-entry-form" data-kind="${e(kind)}" data-version="${e(version.id)}" data-question-count="${questions.length}">
+    <div class="checklist-toolbar"><button class="btn" type="button" data-action="checklist-mark-all" ${eligible?'':'disabled'}>Mark all routine checks complete</button><output class="checklist-progress" aria-live="polite">0 of ${questions.length} checks marked complete</output></div>
+    ${fields}<button class="btn primary checklist-submit" type="submit">Finish checks</button>
   </form>`;
+}
+function updateChecklistProgress(form){
+  const buttons=[...form.querySelectorAll('[data-action="checklist-toggle-complete"]')];
+  const complete=buttons.filter(button=>button.dataset.completed==='true').length;
+  const output=form.querySelector('.checklist-progress');
+  if(output)output.textContent=`${complete} of ${form.dataset.questionCount} checks marked complete`;
+}
+function temperatureReadingsDone(period){
+  if(!['opening','closing'].includes(period)||S.diaryTemperatureSlots.length!==5)return false;
+  return S.diaryTemperatureSlots.every(slot=>slot.confirmed&&slot.equipment_id&&S.diaryRecords.some(record=>
+    record.activity==='temperature'&&record.temperature_slot_id===slot.slot_id&&record.equipment_id===slot.equipment_id&&record.reading_day===ukToday()&&record.reading_period===period
+  ));
+}
+function setChecklistComplete(button,complete){
+  const row=button.closest('.checklist-item');
+  if(!row||row.dataset.problemActive==='true')return;
+  button.dataset.completed=String(complete);
+  button.setAttribute('aria-pressed',String(complete));
+  button.textContent=complete?'Completed ✓':'Mark complete';
+  button.classList.toggle('completed',complete);
+  updateChecklistProgress(button.form);
+}
+function openChecklistProblem(button){
+  const row=button.closest('.checklist-item');
+  if(!row)return;
+  row.dataset.problemActive='true';
+  const complete=row.querySelector('[data-action="checklist-toggle-complete"]');
+  complete.disabled=true;
+  complete.dataset.completed='false';
+  complete.setAttribute('aria-pressed','false');
+  complete.textContent='Problem reported';
+  complete.classList.remove('completed');
+  button.textContent='Problem details open';
+  button.setAttribute('aria-expanded','true');
+  const section=row.querySelector('[data-check-problem]');
+  section.hidden=false;
+  section.querySelectorAll('input,textarea,select').forEach(field=>{field.disabled=false;});
+  row.querySelector('[data-action="checklist-clear-problem"]').hidden=false;
+  updateChecklistProgress(button.form);
+}
+function clearChecklistProblem(button){
+  const row=button.closest('.checklist-item');
+  if(!row)return;
+  row.dataset.problemActive='false';
+  const complete=row.querySelector('[data-action="checklist-toggle-complete"]');
+  complete.disabled=complete.dataset.temperatureReady!=='true';
+  complete.textContent='Mark complete';
+  const report=row.querySelector('[data-action="checklist-toggle-problem"]');
+  report.textContent='Report a problem';
+  report.setAttribute('aria-expanded','false');
+  const section=row.querySelector('[data-check-problem]');
+  section.hidden=true;
+  section.querySelectorAll('input,textarea').forEach(field=>{field.value='';field.disabled=true;});
+  section.querySelectorAll('select').forEach(field=>{field.selectedIndex=0;field.disabled=true;});
+  row.querySelector('[data-action="checklist-clear-problem"]').hidden=true;
+  updateChecklistProgress(button.form);
 }
 function temperatureCard(item,records,lastTemperature){
   const history=records.filter(r=>r.activity==='temperature'&&r.equipment_id===item.id).sort((a,b)=>a.submitted_at.localeCompare(b.submitted_at));
@@ -403,7 +581,7 @@ async function render(){
     if(gen===S.generation && area===S.area && S.user){$('#view').innerHTML=html;addDictationControls();}
   }catch(err){if(gen===S.generation && S.user) $('#view').innerHTML=`<section class="card"><h1>Unable to load</h1><p class="bad-t">${e(err.message)}</p><button class="btn" data-action="refresh">Try again</button></section>`;message(err.message,true);}
 }
-function questionSummary(q){return `<li>${e(q.text)} ${q.active?'':'<strong>(inactive)</strong>'} · ${e(q.recurrence)}${q.mandatory?' · mandatory':''}${q.temperature?' · temperature':''}${q.safety_critical?' · safety-critical':''}${q.note?' · note required':''}${q.photo?' · photo required':''}${q.instructions?`<br><small>${e(q.instructions)}</small>`:''}${q.temperature||q.min!=null||q.max!=null?`<br><small>Limits: ${q.min==null?'—':e(q.min)} to ${q.max==null?'—':e(q.max)} °C</small>`:''}</li>`;}
+function questionSummary(q){return `<li>${e(q.text)} ${q.active?'':'<strong>(inactive)</strong>'} · ${e(q.recurrence)}${q.mandatory?' · mandatory':''}${q.temperature?' · temperature':''}${q.temperature_period?` · linked ${e(q.temperature_period)} BOH readings`:''}${q.safety_critical?' · safety-critical':''}${q.note?' · note required':''}${q.photo?' · photo required':''}${q.instructions?`<br><small>${e(q.instructions)}</small>`:''}${q.temperature||q.min!=null||q.max!=null?`<br><small>Limits: ${q.min==null?'—':e(q.min)} to ${q.max==null?'—':e(q.max)} °C</small>`:''}</li>`;}
 async function checklistView(area){
   const [opening,closing]=await Promise.all(['opening','closing'].map(k=>api(`/areas/${encodeURIComponent(area)}/checklists/${k}`)));
   const listing=(kind,versions)=>`<section class="card"><h2>${kind==='opening'?'Opening':'Closing'} checklist</h2>${isManager()?`<button class="btn" data-action="edit-checklist" data-kind="${kind}">${versions.length?'Edit and publish new version':'Create checklist'}</button>`:''}${versions.length?versions.map(v=>`<details ${v===versions[0]?'open':''}><summary>Version ${v.version} · ${e(ukTime(v.created_at))} · ${e(v.change_note)}</summary><ul>${v.questions.map(questionSummary).join('')}</ul></details>`).join(''):'<p>No version published for this area.</p>'}</section>`;
@@ -416,6 +594,7 @@ function editorHtml(){
     <label class="field"><span>Instructions</span><textarea maxlength="2000" data-q="${i}" data-prop="instructions">${e(q.instructions)}</textarea></label>
     <label class="field"><span>Recurrence</span><select data-q="${i}" data-prop="recurrence"><option value="daily" ${q.recurrence==='daily'?'selected':''}>Daily</option><option value="weekly" ${q.recurrence==='weekly'?'selected':''}>Weekly · Monday</option><option value="monthly" ${q.recurrence==='monthly'?'selected':''}>Monthly · first day</option></select></label>
     ${[['active','Active'],['mandatory','Answer mandatory'],['temperature','Require temperature'],['note','Require explanatory note on every submission'],['photo','Require photo'],['safety_critical','Safety-critical control (second approval required)']].map(([p,t])=>`<label class="checkline"><input type="checkbox" data-q="${i}" data-prop="${p}" ${q[p]?'checked':''}>${t}</label>`).join('')}
+    ${S.area==='bistro-boh'?`<label class="field"><span>Require linked paper-table readings</span><select data-q="${i}" data-prop="temperature_period"><option value="" ${!q.temperature_period?'selected':''}>No linked temperature requirement</option><option value="opening" ${q.temperature_period==='opening'?'selected':''}>Opening readings for all five BOH rows</option><option value="closing" ${q.temperature_period==='closing'?'selected':''}>Closing readings for all five BOH rows</option></select></label>`:''}
     <div class="grid2"><label class="field"><span>Minimum °C (optional)</span><input type="number" step="any" data-q="${i}" data-prop="min" value="${q.min===null?'':e(q.min)}"></label><label class="field"><span>Maximum °C (optional)</span><input type="number" step="any" data-q="${i}" data-prop="max" value="${q.max===null?'':e(q.max)}"></label></div>
     <div class="toolbar"><button type="button" class="btn small" data-action="move-up" data-index="${i}" ${i===0?'disabled':''}>Move up</button><button type="button" class="btn small" data-action="move-down" data-index="${i}" ${i===ed.questions.length-1?'disabled':''}>Move down</button><button type="button" class="btn small" data-action="remove-question" data-index="${i}">Remove question</button></div></div>`).join('');
   return `<section class="card" id="editor"><h2>Edit ${e(ed.kind)} checklist</h2><p>Based on version ${ed.base}. Deactivation keeps a question in the new version as inactive. Removal omits it from the proposed version; historical versions and completed records remain unchanged. Removing a mandatory question requires independent approval.</p><form id="editor-form">${questions}<button class="btn" type="button" data-action="add-question">Add question</button><label class="field"><span>Describe this change</span><textarea name="change" maxlength="2000" required>${e(ed.change)}</textarea></label><div class="toolbar"><button class="btn primary" type="submit">Publish new version</button><button class="btn" type="button" data-action="cancel-editor">Discard draft</button></div></form></section>`;
@@ -432,8 +611,10 @@ function updateEditor(input){
   if(input.name==='change'){S.editor.change=input.value;return;}
   if(input.dataset.q===undefined||!input.dataset.prop)return;
   const q=S.editor.questions[Number(input.dataset.q)], p=input.dataset.prop;
-  if(!q || !['text','instructions','recurrence','active','mandatory','temperature','note','photo','safety_critical','min','max'].includes(p))return;
-  q[p]=input.type==='checkbox'?input.checked:(['min','max'].includes(p)?(input.value===''?null:Number(input.value)):input.value);
+  if(!q || !['text','instructions','recurrence','active','mandatory','temperature','temperature_period','note','photo','safety_critical','min','max'].includes(p))return;
+  q[p]=p==='temperature_period'?(input.value||null):input.type==='checkbox'?input.checked:(['min','max'].includes(p)?(input.value===''?null:Number(input.value)):input.value);
+  if(p==='temperature'&&q.temperature)q.temperature_period=null;
+  if(p==='temperature_period'&&q.temperature_period)q.temperature=false;
 }
 function fileData(file){return new Promise((resolve,reject)=>{if(!file||file.size>2*1024*1024)return reject(new Error('Photo must be present and no larger than 2 MB.'));if(!['image/png','image/jpeg','image/gif','image/webp'].includes(file.type))return reject(new Error('Choose a PNG, JPEG, GIF or WebP image.'));const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(new Error('Could not read photograph.'));r.readAsDataURL(file);});}
 async function submitChecklist(form){
@@ -441,29 +622,49 @@ async function submitChecklist(form){
   const area=S.area,kind=form.dataset.kind,versions=await api(`/areas/${encodeURIComponent(area)}/checklists/${encodeURIComponent(kind)}`);
   const v=versions[0];
   if(!v||v.id!==form.dataset.version)throw new Error('Checklist changed. Reload the diary before submitting.');
-  const qs=v.questions.filter(due),answer={},reportProblem=form.elements.report_problem.checked;
-  let hasFailedCheck=false;
+  const qs=v.questions.filter(due),answer={},failedItems=[];
   for(let i=0;i<qs.length;i++){
-    const q=qs[i],row=form.querySelector(`[data-question="${i}"]`),checked=row.querySelector('[data-answer]').checked;
-    if(q.mandatory&&!checked&&!reportProblem)throw new Error('Tick every required satisfactory check, or choose Report a Problem for failed checks.');
-    const answerValue=checked?'Yes':reportProblem?'No':null;
-    if(answerValue==='No')hasFailedCheck=true;
+    const q=qs[i],row=form.querySelector(`[data-question="${i}"]`);
+    const checked=row.querySelector('[data-action="checklist-toggle-complete"]').dataset.completed==='true';
+    const reported=row.dataset.problemActive==='true';
+    const answerValue=reported?'No':checked?'Yes':null;
+    if(q.mandatory&&!answerValue)throw new Error('Complete every required check or report a problem against the check that needs attention.');
+    if(q.temperature_period&&answerValue==='Yes'&&!temperatureReadingsDone(q.temperature_period))throw new Error('Record each linked opening or closing BOH temperature before completing this check.');
     const a={answer:answerValue};
+    let outOfRange=false;
     if(q.temperature){
       a.temperature_c=Number(row.querySelector('[data-temperature]').value);
-      if(q.min!==null&&a.temperature_c<q.min||q.max!==null&&a.temperature_c>q.max)hasFailedCheck=true;
+      outOfRange=(q.min!==null&&a.temperature_c<q.min)||(q.max!==null&&a.temperature_c>q.max);
     }
     if(q.note)a.note=row.querySelector('[data-note]').value;
     if(q.photo)a.photo=await fileData(row.querySelector('[data-photo]').files[0]);
+    if(reported){
+      const exception={
+        problem:row.querySelector('[data-problem]').value,
+        affected:row.querySelector('[data-affected]').value,
+        follow_up:row.querySelector('[data-follow-up]').value,
+        follow_up_status:row.querySelector('[data-follow-up-status]').value,
+      };
+      const correctiveAction=row.querySelector('[data-corrective-action]').value;
+      if(!exception.problem.trim()||!exception.affected.trim()||!exception.follow_up.trim()||!correctiveAction.trim())throw new Error('Describe the problem, affected food or equipment, corrective action, and follow-up for each failed check.');
+      a.exception=exception;
+      a.corrective_action=correctiveAction;
+      failedItems.push({question:q.text,exception,corrective_action:correctiveAction});
+    }else if(outOfRange){
+      throw new Error('A measurement is outside its approved limit. Report a problem against that check and record the corrective action.');
+    }
     answer[q.id]=a;
   }
   const data={answers:answer};
-  if(hasFailedCheck&&!reportProblem)throw new Error('A check failed or a measurement is outside its approved limit. Choose Report a Problem and record the corrective action.');
-  if(reportProblem){
-    if(!hasFailedCheck)throw new Error('Mark a failed check or enter a measurement outside its approved limit before reporting a problem.');
-    data.exception=exceptionData(form);
+  if(failedItems.length){
+    data.exception={
+      problem:`${failedItems.length} checklist item(s) reported; see the individual checks.`,
+      affected:'See the individual reported checks.',
+      follow_up:'See the individual reported checks.',
+      follow_up_status:failedItems.some(item=>item.exception.follow_up_status==='outstanding')?'outstanding':'completed',
+    };
   }
-  const action=reportProblem?form.elements.action.value:'';
+  const action=failedItems.length?'See the corrective action recorded against each failed check.':'';
   const saved=await api(`/areas/${encodeURIComponent(area)}/records`,'POST',{activity:kind,checklist_version_id:v.id,data,corrective_action:action});
   S.screen='today';await render();message(`Checks recorded at ${ukTime(saved.submitted_at)}. ${saved.passed?'Satisfactory.':'Problem and corrective action recorded.'}`);
 }
@@ -476,7 +677,9 @@ async function recordView(area){
   const waste=`<form id="waste-form" class="operational-form"><h2>Food waste</h2><p class="muted">Area: ${e(label(area))} · Date and time recorded automatically · Employee: ${e(S.user.display_name)}</p><label class="field"><span>Food / product *</span><input name="food" maxlength="500" required></label><div class="grid2"><label class="field"><span>Quantity *</span><input name="quantity" type="number" min="0.001" step="any" required></label><label class="field"><span>Unit *</span><input name="unit" maxlength="50" placeholder="kg, portions, litres" required></label></div><label class="field"><span>Reason *</span><input name="reason" maxlength="500" required></label><label class="field"><span>Disposal method</span><input name="disposal_method" maxlength="500"></label><label class="field"><span>Linked incident ID, if food safety is involved</span><input name="incident_id" maxlength="200"></label><label class="field"><span>Corrective action</span><textarea name="corrective_action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save waste entry</button></form>`;
   const probe=`<form id="probe-calibration-form" class="operational-form"><h2>Probe calibration</h2><p class="muted">Record the approved tolerance supplied for this probe and test method. Example limits are never assumed.</p><label class="field"><span>Probe identity *</span><input name="probe_identity" maxlength="200" required></label><label class="field"><span>Test method *</span><input name="test_method" maxlength="500" required></label><label class="field"><span>Actual readings °C *</span><textarea name="readings" placeholder="Separate readings with commas, for example 0.1, -0.1" required></textarea></label><label class="checkline"><input type="checkbox" name="use_range"> Use an approved minimum / maximum tolerance range</label><div class="grid2"><label class="field"><span>± approved tolerance °C</span><input name="approved_tolerance" type="number" min="0" step="any"></label><label class="field"><span>Minimum acceptable reading °C</span><input name="min_tolerance" type="number" step="any"></label><label class="field"><span>Maximum acceptable reading °C</span><input name="max_tolerance" type="number" step="any"></label></div><label class="field"><span>Corrective action (required for fail)</span><textarea name="corrective_action" maxlength="2000"></textarea></label><label class="checkline"><input type="checkbox" name="recheck_required"> Recheck required</label><label class="field"><span>Recheck date / time</span><input name="recheck_at" type="datetime-local"></label><button type="submit" class="btn primary">Save calibration</button></form>`;
   const service=area==='bistro-boh'?`<form id="service-temperature-form" class="operational-form"><h2>Bistro BOH service temperature</h2><p class="muted">A measurement is mandatory. Satisfactory ticks are not accepted.</p><label class="field"><span>Product / dish *</span><input name="product" maxlength="500" required></label><label class="field"><span>Process *</span><select name="process" required><option value="">Choose process</option><option>Cooking</option><option>Reheating</option><option>Cooling</option><option>Hot holding</option><option>Other approved process</option></select></label><label class="field"><span>Batch / reference</span><input name="batch" maxlength="200"></label><label class="field"><span>Actual temperature °C *</span><input name="temperature_c" type="number" step="any" required></label><div class="grid2"><label class="field"><span>Approved minimum °C</span><input name="approved_min_c" type="number" step="any"></label><label class="field"><span>Approved maximum °C</span><input name="approved_max_c" type="number" step="any"></label></div><label class="field"><span>Approved limit / procedure reference</span><input name="approved_limit" maxlength="500"></label><label class="field"><span>Corrective action (required for exception)</span><textarea name="corrective_action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save service temperature</button></form>`:'';
-  const equipmentForm=`<section class="card"><h2>Equipment temperature</h2>${equipment.length?`<form id="temperature-form"><label class="field"><span>Equipment</span><select name="equipment" required><option value="">Choose equipment</option>${options}</select></label><label class="field"><span>Temperature °C</span><input name="temperature" type="number" step="any" required></label><label class="field"><span>Corrective action · required if outside the equipment limits</span><textarea name="action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save temperature</button></form>`:'<p>No active equipment is configured for this area.</p>'}</section>`;
+  const equipmentForm=area==='bistro-boh'
+    ?'<section class="card"><h2>Bistro BOH equipment temperature</h2><p>Use the mapped opening or closing row on Today so the fresh, confirmed reading is recorded once against the correct unit.</p></section>'
+    :`<section class="card"><h2>Equipment temperature</h2>${equipment.length?`<form id="temperature-form"><label class="field"><span>Equipment</span><select name="equipment" required><option value="">Choose equipment</option>${options}</select></label><label class="field"><span>Temperature °C</span><input name="temperature" type="number" step="any" required></label><label class="field"><span>Corrective action · required if outside the equipment limits</span><textarea name="action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save temperature</button></form>`:'<p>No active equipment is configured for this area.</p>'}</section>`;
   return `${heading('Operational records',`${e(label(area))} · ${e(nowDate)} UK`)}<section class="card"><p>All entries are authenticated to ${e(S.user.display_name)} and recorded automatically. SFBB-aligned digital records are not official FSA-issued forms.</p></section><section class="card">${delivery}</section><section class="card">${waste}</section><section class="card">${probe}</section>${service?`<section class="card">${service}</section>`:''}${equipmentForm}`;
 }
 function detailsOf(record,versions,equipment){
@@ -532,7 +735,8 @@ function completedChecklistHtml(record,versions){
     const temperature=answer.temperature_c!==undefined?`<p>Measured temperature: ${e(answer.temperature_c)} °C</p>`:'';
     const note=answer.note?`<p>Note: ${e(answer.note)}</p>`:'';
     const photo=typeof answer.photo==='string'&&/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(answer.photo)?`<img class="completed-check-photo" src="${e(answer.photo)}" alt="Photo attached to this check">`:'';
-    return `<article class="completed-check-row"><strong class="completed-check-description">${e(question?.text||'Recorded check')}</strong><span class="completed-check-status ${good?'good':bad?'bad':''}">${status}</span>${temperature}${note}${photo}</article>`;
+    const issue=answer.exception?`<section class="completed-check-exception"><p><strong>Problem:</strong> ${e(answer.exception.problem)}</p><p><strong>Affected:</strong> ${e(answer.exception.affected)}</p><p><strong>Corrective action:</strong> ${e(answer.corrective_action||'—')}</p><p><strong>Follow-up:</strong> ${e(answer.exception.follow_up)} · ${e(answer.exception.follow_up_status)}</p></section>`:'';
+    return `<article class="completed-check-row"><strong class="completed-check-description">${e(question?.text||'Recorded check')}</strong><span class="completed-check-status ${good?'good':bad?'bad':''}">${status}</span>${temperature}${note}${photo}${issue}</article>`;
   }).join('');
   const exception=data.exception||{};
   const issue=!record.passed?`<section class="completed-check-exception"><h4>Problem and corrective action</h4>
@@ -735,6 +939,31 @@ async function selectArea(area){
 }
 async function action(button){
   const what=button.dataset.action;
+  if(what==='creamery-batch-history'){
+    const detail=await api(`/areas/creamery/batches/${encodeURIComponent(button.dataset.id)}`);
+    const target=button.closest('.creamery-batch')?.querySelector('.batch-history-content');
+    if(target)target.innerHTML=batchHistoryHtml(detail);
+    return;
+  }
+  if(what==='checklist-mark-all'){
+    const form=button.closest('.checklist-entry-form');
+    form?.querySelectorAll('[data-action="checklist-toggle-complete"][data-eligible="true"]').forEach(item=>{
+      if(item.closest('.checklist-item')?.dataset.problemActive!=='true')setChecklistComplete(item,true);
+    });
+    return;
+  }
+  if(what==='checklist-toggle-complete'){
+    setChecklistComplete(button,button.dataset.completed!=='true');
+    return;
+  }
+  if(what==='checklist-toggle-problem'){
+    openChecklistProblem(button);
+    return;
+  }
+  if(what==='checklist-clear-problem'){
+    clearChecklistProblem(button);
+    return;
+  }
   if(what==='generate-pdf'){
     const saved=await api(`/areas/${encodeURIComponent(S.area)}/archives/generate`,'POST',{
       document_type:'inspection_record',
@@ -765,7 +994,7 @@ async function action(button){
   if(what==='cancel-editor'){S.editor=null;return render();}
   if(what==='add-question'){
     if(S.editor.questions.length>=100)throw new Error('At most 100 questions are allowed.');
-    S.editor.questions.push({id:crypto.randomUUID(),text:'',instructions:'',recurrence:'daily',active:true,mandatory:true,temperature:false,note:false,photo:false,min:null,max:null});return render();
+    S.editor.questions.push({id:crypto.randomUUID(),text:'',instructions:'',recurrence:'daily',active:true,mandatory:true,temperature:false,temperature_period:null,note:false,photo:false,min:null,max:null});return render();
   }
   if(what==='move-up'||what==='move-down'){
     const i=Number(button.dataset.index), j=i+(what==='move-up'?-1:1), q=S.editor.questions;
@@ -822,6 +1051,7 @@ document.addEventListener('input',event=>{
   if(event.target.matches('.temperature-form [data-temperature-input]')){
     event.target.form.elements.confirm_current_reading.checked=false;
     updateTemperatureWheel(event.target.form);
+    updateTemperatureFormState(event.target.form);
   }
   updateDiaryExceptionFields(event.target);
 });
@@ -931,6 +1161,25 @@ document.addEventListener('submit',async event=>{
         history.replaceState(null,'',location.pathname);
       }
       await render();message('Signed in to the central development server.');
+    }else if(form.id==='creamery-batch-config-form'){
+      const parse=name=>{try{return JSON.parse(form.elements[name].value);}catch(error){if(error instanceof SyntaxError)throw new Error(`${name} must be valid JSON.`);throw error;}};
+      const out=await api('/areas/creamery/batch-configuration','POST',{base_version:Number(form.dataset.baseVersion),fields:parse('fields'),stages:parse('stages'),change_note:form.elements.change_note.value});
+      await render();message(`Batch configuration version ${out.version} saved.`);
+    }else if(form.id==='creamery-batch-form'){
+      const configs=await api('/areas/creamery/batch-configuration');
+      const saved=await api('/areas/creamery/batches','POST',batchPayload(form,configs[0]||null));
+      await render();message(`Batch record saved as version ${saved.version}.`);
+    }else if(form.classList.contains('creamery-batch-revision-form')){
+      let record;
+      try{record=JSON.parse(form.elements.record.value);}catch(error){if(error instanceof SyntaxError)throw new Error('Revised batch record must be valid JSON.');throw error;}
+      const saved=await api(`/areas/creamery/batches/${encodeURIComponent(form.dataset.batch)}/versions`,'POST',{base_version:Number(form.dataset.baseVersion),record});
+      await render();message(`Batch record version ${saved.version} saved.`);
+    }else if(form.classList.contains('creamery-batch-link-form')){
+      await api(`/areas/creamery/batches/${encodeURIComponent(form.dataset.batch)}/links`,'POST',{link_type:form.elements.link_type.value,reference:form.elements.reference.value,linked_record_id:form.elements.linked_record_id.value||null});
+      await render();message('Batch link recorded.');
+    }else if(form.classList.contains('boh-temperature-slot-form')){
+      await api(`/areas/bistro-boh/temperature-slots/${encodeURIComponent(form.dataset.slot)}`,'POST',{label:form.elements.label.value,equipment_id:form.elements.equipment_id.value||null,confirmed:form.elements.confirmed.checked,reason:form.elements.reason.value});
+      await render();message('Bistro BOH temperature-row mapping saved.');
     }else if(form.classList.contains('checklist-entry-form'))await submitChecklist(form);
     else if(form.id==='diary-signoff-form'){
       if(S.area!=='deli'||!isManager())throw new Error('Only an authorised Deli manager or owner may sign off.');
@@ -993,7 +1242,8 @@ document.addEventListener('submit',async event=>{
       const data={equipment_id:equipment.id,temperature_c:temperature};
       const correctiveAction=reportProblem?form.elements.action.value:'';
       if(reportProblem)data.exception=exceptionData(form);
-      const saved=await api('/areas/deli/records','POST',{activity:'temperature',data,corrective_action:correctiveAction});
+      if(S.area==='bistro-boh')Object.assign(data,{reading_period:form.dataset.readingPeriod,reading_confirmed:true,temperature_slot_id:form.dataset.temperatureSlot});
+      const saved=await api(`/areas/${encodeURIComponent(S.area)}/records`,'POST',{activity:'temperature',data,corrective_action:correctiveAction});
       await render();message(`Temperature reading saved at ${ukTime(saved.submitted_at)}. ${saved.passed?'Within approved limits.':'Exception and corrective action recorded.'}`);
     }else if(form.id==='temperature-form'||form.id==='activity-form'){
       const temperature=form.id==='temperature-form';

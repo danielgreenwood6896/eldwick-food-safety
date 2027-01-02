@@ -74,11 +74,12 @@ def valid_questions(items):
     if not isinstance(items,list) or not 1<=len(items)<=100: return False
     seen=set()
     for q in items:
-        if not isinstance(q,dict) or set(q)-{'id','text','instructions','recurrence','active','mandatory','temperature','note','photo','min','max','safety_critical'} or not string(q.get('id'),100) or q['id'] in seen or not string(q.get('text'),500): return False
+        if not isinstance(q,dict) or set(q)-{'id','text','instructions','recurrence','active','mandatory','temperature','note','photo','min','max','safety_critical','temperature_period'} or not string(q.get('id'),100) or q['id'] in seen or not string(q.get('text'),500): return False
         seen.add(q['id'])
         if q.get('recurrence') not in ('daily','weekly','monthly'): return False
         if not all(isinstance(q.get(k),bool) for k in ('active','mandatory','temperature','note','photo')): return False
         if 'safety_critical' in q and not isinstance(q['safety_critical'],bool): return False
+        if q.get('temperature_period') not in (None,'opening','closing') or (q.get('temperature_period') and q.get('temperature')): return False
         if not isinstance(q.get('instructions',''),str) or len(q.get('instructions',''))>2000: return False
         low,high=q.get('min'),q.get('max')
         if low is not None and not number(low): return False
@@ -217,6 +218,70 @@ def latest_equipment_temperature(area,ident):
         if number(value): return jsonify({'temperature_c':value})
     return jsonify({'temperature_c':None})
 
+@operations.get('/areas/bistro-boh/temperature-slots')
+@auth
+def bistro_boh_temperature_slots():
+    if not allowed('bistro-boh'):
+        return fail('Forbidden',403)
+    rows=db().execute(
+        'SELECT s.*,e.name AS equipment_name,e.category,e.min_c,e.max_c,e.active,e.config_version_id '
+        'FROM bistro_boh_temperature_slots s LEFT JOIN equipment e ON e.id=s.equipment_id '
+        'ORDER BY CASE s.slot_type WHEN \'fridge\' THEN 0 ELSE 1 END,s.slot_id'
+    ).fetchall()
+    return jsonify([dict(row) for row in rows])
+
+@operations.post('/areas/bistro-boh/temperature-slots/<slot_id>')
+@auth
+def configure_bistro_boh_temperature_slot(slot_id):
+    if not allowed('bistro-boh',manage=True):
+        return fail('Forbidden',403)
+    data=body()
+    if set(data)!={'label','equipment_id','confirmed','reason'} or not string(data.get('label'),200) or not isinstance(data.get('confirmed'),bool) or not string(data.get('reason'),2000):
+        return fail('A label, equipment choice, confirmation, and reason are required')
+    if data['equipment_id'] is not None and not isinstance(data['equipment_id'],str):
+        return fail('Invalid equipment selection')
+    conn=db(); conn.execute('BEGIN IMMEDIATE')
+    try:
+        slot=conn.execute('SELECT * FROM bistro_boh_temperature_slots WHERE slot_id=?',(slot_id,)).fetchone()
+        if not slot:
+            conn.rollback();return fail('Temperature row not found',404)
+        equipment=None
+        if data['equipment_id'] is not None:
+            equipment=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=?',(data['equipment_id'],'bistro-boh')).fetchone()
+            if not equipment or not equipment['active'] or equipment['config_version_id'] is None:
+                conn.rollback();return fail('Choose active equipment with an approved configuration',409)
+            category=(equipment['category'] or '').lower()
+            if slot['slot_type']=='fridge' and not any(word in category for word in ('fridge','chiller','cooler')):
+                conn.rollback();return fail('Choose configured fridge equipment for this row')
+            if slot['slot_type']=='freezer' and 'freezer' not in category:
+                conn.rollback();return fail('Choose configured freezer equipment for this row')
+            if data['confirmed'] and equipment['min_c'] is None and equipment['max_c'] is None:
+                conn.rollback();return fail('Confirmed temperature rows require approved temperature limits',409)
+        if data['confirmed'] and (equipment is None or 'provisional' in data['label'].lower()):
+            conn.rollback();return fail('Confirm a mapped equipment unit and replace its provisional label')
+        if not data['confirmed'] and 'provisional' not in data['label'].lower():
+            conn.rollback();return fail('Unconfirmed row labels must be clearly marked provisional')
+        duplicate=conn.execute(
+            'SELECT 1 FROM bistro_boh_temperature_slots WHERE equipment_id=? AND slot_id<>?',
+            (data['equipment_id'],slot_id),
+        ).fetchone() if data['equipment_id'] is not None else None
+        if duplicate:
+            conn.rollback();return fail('That equipment is already linked to another paper row',409)
+        conn.execute(
+            'UPDATE bistro_boh_temperature_slots SET label=?,equipment_id=?,confirmed=?,changed_by=?,changed_at=? WHERE slot_id=?',
+            (data['label'].strip(),data['equipment_id'],int(data['confirmed']),g.user['id'],now(),slot_id),
+        )
+        audit(conn,g.user['id'],'boh_temperature_slot_changed',slot_id,'bistro-boh',{
+            'before':dict(slot),'after':{'label':data['label'].strip(),'equipment_id':data['equipment_id'],'confirmed':data['confirmed']},
+            'reason':data['reason'].strip(),
+        })
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback();return fail('That equipment is already linked to another paper row',409)
+    except Exception:
+        conn.rollback();raise
+    return ('',204)
+
 def equipment_fields(d, current=None):
     current=dict(current) if current else {}
     if set(d)-{'name','min_c','max_c','category','details','monitoring_frequency','assigned_user_id','active','change_reason'}: return None
@@ -307,7 +372,7 @@ def critical_change(previous, questions):
     """Require approval for changed controls and any change to an existing mandatory question."""
     old={q['id']:q for q in (json.loads(previous['questions']) if previous else [])}
     new={q['id']:q for q in questions}
-    def critical(q): return bool(q and (q.get('safety_critical') or q.get('temperature') or q.get('min') is not None or q.get('max') is not None))
+    def critical(q): return bool(q and (q.get('safety_critical') or q.get('temperature') or q.get('temperature_period') or q.get('min') is not None or q.get('max') is not None))
     return any(
         old.get(k)!=new.get(k) and (
             critical(old.get(k)) or critical(new.get(k))
@@ -322,7 +387,7 @@ def critical_change(previous, questions):
 def add_version(area,kind):
     if not allowed(area,manage=True): return fail('Forbidden',403)
     d=body(); questions=d.get('questions'); base=d.get('base_version'); change=d.get('change')
-    if kind not in ('opening','closing') or not valid_questions(questions) or not isinstance(base,int) or isinstance(base,bool) or not string(change,2000): return fail('Invalid checklist version')
+    if kind not in ('opening','closing') or not valid_questions(questions) or not isinstance(base,int) or isinstance(base,bool) or not string(change,2000) or (area!='bistro-boh' and any(q.get('temperature_period') for q in questions)): return fail('Invalid checklist version')
     conn=db(); conn.execute('BEGIN IMMEDIATE')
     try:
         last=get_latest(conn,area,kind); previous=last['version'] if last else 0
@@ -432,7 +497,7 @@ def checklist_result(version,answers):
     passed=True
     for q in questions:
         a=answers.get(q['id'],{})
-        if not isinstance(a,dict) or set(a)-{'answer','temperature_c','note','photo'}: return None
+        if not isinstance(a,dict) or set(a)-{'answer','temperature_c','note','photo','exception','corrective_action'}: return None
         answer=a.get('answer')
         if q['mandatory'] and answer not in ('Yes','No'): return None
         if answer not in ('Yes','No',None,''): return None
@@ -452,6 +517,7 @@ def add_record(area):
     d=body(); activity=d.get('activity'); payload=d.get('data'); action=d.get('corrective_action','')
     if not isinstance(payload,dict) or not isinstance(action,str) or len(action)>2000: return fail('Invalid record')
     conn=db(); version=None; equipment=None
+    temperature_slot_id=None; reading_day=None; reading_period=None
     if activity in ('opening','closing'):
         version=get_latest(conn,area,activity)
         if version is None or d.get('checklist_version_id')!=version['id']: return fail('Checklist missing or changed; refresh',409)
@@ -461,19 +527,60 @@ def add_record(area):
         if result is None: return fail('Missing or invalid checklist answers')
         if 'exception' in payload and not valid_diary_exception(payload['exception']):
             return fail('Invalid problem details')
+        failed_items=[]
+        for question in json.loads(version['questions']):
+            if not due(question,datetime.now(UK).date()):
+                continue
+            answer=payload['answers'].get(question['id'],{})
+            answer_failed=answer.get('answer')=='No'
+            if question['temperature']:
+                measured=answer.get('temperature_c')
+                answer_failed=answer_failed or (
+                    number(measured) and (
+                        question.get('min') is not None and measured<question['min']
+                        or question.get('max') is not None and measured>question['max']
+                    )
+                )
+            item_exception=answer.get('exception')
+            item_action=answer.get('corrective_action')
+            if item_exception is not None or item_action is not None:
+                if not valid_diary_exception(item_exception) or not string(item_action,2000):
+                    return fail('Every reported checklist problem needs its own corrective action and follow-up')
+            elif answer.get('answer')=='No' and not valid_diary_exception(payload.get('exception')):
+                return fail('Every reported checklist problem needs problem details')
+            elif answer_failed and not string(action,2000):
+                return fail('Corrective action is required for every failed checklist item')
+            if answer_failed:
+                failed_items.append(answer)
         if area=='deli':
             if not result and (not valid_diary_exception(payload.get('exception')) or not string(action,2000)): return fail('Problem details and corrective action are required')
             if result and 'exception' in payload: return fail('Satisfactory checks cannot include problem details')
         elif result and 'exception' in payload:
             return fail('Satisfactory checks cannot include problem details')
     elif activity=='temperature':
-        allowed_fields={'equipment_id','temperature_c'}|({'exception'} if area=='deli' else set())
+        allowed_fields={'equipment_id','temperature_c'}|({'exception'} if area in ('deli','bistro-boh') else set())
+        if area=='bistro-boh':
+            allowed_fields|={'reading_period','reading_confirmed','temperature_slot_id'}
         if set(payload)-allowed_fields or not isinstance(payload.get('equipment_id'),str) or not number(payload.get('temperature_c')): return fail('Invalid temperature')
         equipment=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=? AND active=1',(payload['equipment_id'],area)).fetchone()
         if equipment is None: return fail('Equipment not found',404)
         if equipment['min_c'] is None and equipment['max_c'] is None: return fail('Equipment has no active temperature limits',409)
+        if area=='bistro-boh':
+            reading_period=payload.get('reading_period')
+            temperature_slot_id=payload.get('temperature_slot_id')
+            if reading_period not in ('opening','closing') or payload.get('reading_confirmed') is not True or not isinstance(temperature_slot_id,str):
+                return fail('Choose an opening or closing row and confirm a fresh measurement')
+            if abs(payload['temperature_c']*10-round(payload['temperature_c']*10))>1e-8:
+                return fail('Temperature readings must use 0.1 °C increments')
+            slot=conn.execute(
+                'SELECT 1 FROM bistro_boh_temperature_slots WHERE slot_id=? AND equipment_id=? AND confirmed=1',
+                (temperature_slot_id,equipment['id']),
+            ).fetchone()
+            if not slot:
+                return fail('This paper row is not confirmed against the selected equipment',409)
+            reading_day=datetime.now(UK).date().isoformat()
         temp=payload['temperature_c']; result=(equipment['min_c'] is None or temp>=equipment['min_c']) and (equipment['max_c'] is None or temp<=equipment['max_c'])
-        if area=='deli':
+        if area in ('deli','bistro-boh'):
             if not result and (not valid_diary_exception(payload.get('exception')) or not string(action,2000)): return fail('Problem details and corrective action are required')
             if result and 'exception' in payload: return fail('Satisfactory readings cannot include problem details')
         payload={**payload,'equipment_name_at_reading':equipment['name'],'limits_at_reading':{'min_c':equipment['min_c'],'max_c':equipment['max_c']},'equipment_config_version_id':equipment['config_version_id']}
@@ -498,11 +605,35 @@ def add_record(area):
             latest=conn.execute('SELECT * FROM equipment WHERE id=? AND area_id=?',(equipment['id'],area)).fetchone()
             if not latest or dict(latest)!=dict(equipment):
                 conn.rollback(); return fail('Equipment changed; refresh',409)
-        conn.execute('INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,equipment_id,checklist_version_id,data) VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,area,activity,g.user['id'],g.user['display_name'],int(result),action.strip(),equipment['id'] if equipment else None,version['id'] if version else None,dump(payload)))
+        if activity in ('opening','closing'):
+            if area=='bistro-boh':
+                for question in json.loads(version['questions']):
+                    if question.get('temperature_period') and payload['answers'].get(question['id'],{}).get('answer')=='Yes':
+                        period=question['temperature_period']
+                        slots=conn.execute(
+                            'SELECT slot_id,equipment_id FROM bistro_boh_temperature_slots WHERE confirmed=1 AND equipment_id IS NOT NULL',
+                        ).fetchall()
+                        if len(slots)!=5:
+                            conn.rollback();return fail('Confirm all four fridge rows and the freezer row before completing this checklist item',409)
+                        for slot in slots:
+                            if not conn.execute(
+                                'SELECT 1 FROM records WHERE area_id=? AND activity=\'temperature\' AND equipment_id=? AND temperature_slot_id=? AND reading_day=? AND reading_period=?',
+                                (area,slot['equipment_id'],slot['slot_id'],datetime.now(UK).date().isoformat(),period),
+                            ).fetchone():
+                                conn.rollback();return fail(f'Record the {period} reading for every confirmed BOH temperature row before completing this checklist item',409)
+        conn.execute(
+            'INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,equipment_id,checklist_version_id,data,reading_day,reading_period,temperature_slot_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (ident,area,activity,g.user['id'],g.user['display_name'],int(result),action.strip(),equipment['id'] if equipment else None,version['id'] if version else None,dump(payload),reading_day,reading_period,temperature_slot_id),
+        )
         if not result:
             submitted_at=conn.execute('SELECT submitted_at FROM records WHERE id=?',(ident,)).fetchone()['submitted_at']
             capture_exception_alert(conn,area,ident,activity,g.user['display_name'],submitted_at,payload,action.strip())
         audit(conn,g.user['id'],'record_created',ident,area,{'activity':activity,'passed':result}); conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        if activity=='temperature' and temperature_slot_id:
+            return fail('This opening or closing temperature has already been saved today',409)
+        raise
     except Exception: conn.rollback(); raise
     r=conn.execute('SELECT submitted_at FROM records WHERE id=?',(ident,)).fetchone()
     return jsonify({'id':ident,'submitted_at':r['submitted_at'],'passed':result}),201

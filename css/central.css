@@ -63,6 +63,33 @@
   body.deli-diary .diary-print-entry{break-inside:avoid}
 }
 
+.checklist-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 14px}
+.checklist-toolbar .btn,.checklist-item-actions .btn{min-height:52px}
+.checklist-progress{font-weight:700}
+.checklist-item-actions{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}
+.checklist-mark-complete{min-width:170px}
+.checklist-mark-complete.completed{background:#17643e;color:#fff;border-color:#17643e}
+.check-problem-fields:not([hidden]){border-left:4px solid #9b2929;padding:10px 14px;margin:12px 0;background:#fff7f7}
+.temperature-table-wrap{overflow-x:auto}
+.temperature-table{width:100%;border-collapse:collapse;min-width:760px}
+.temperature-table th,.temperature-table td{border-bottom:1px solid var(--line);padding:10px;vertical-align:top;text-align:left}
+.temperature-table th[scope=row]{min-width:170px}
+.temperature-slot-equipment{display:block;font-weight:400;margin-top:5px}
+.temperature-slot-config{margin-top:8px}
+.temperature-slot-reading{display:grid;gap:4px}
+.temperature-slot-reading strong{font-size:1.2rem}
+.batch-stage{border:1px solid var(--line);border-radius:8px;padding:12px;margin:12px 0}
+.batch-data-details{margin:12px 0}
+.batch-history pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto;background:#f4f6f5;padding:10px;border-radius:6px}
+.creamery-batch form{margin-top:10px}
+@media(max-width:600px){
+  .checklist-toolbar{align-items:stretch}
+  .checklist-toolbar .btn{width:100%}
+  .checklist-item-actions{display:grid;grid-template-columns:1fr}
+  .checklist-mark-complete{width:100%}
+  .temperature-table{min-width:680px}
+}
+
 .completed-checklist{min-width:0}
 .completed-check-meta{margin:8px 0 12px}
 .completed-check-rows{display:grid;gap:10px}

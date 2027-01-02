@@ -104,6 +104,8 @@ def create_app(config=None):
     upgrade3f(conn)
     from .migration3g import upgrade as upgrade3g
     upgrade3g(conn)
+    from .migration3h import upgrade as upgrade3h
+    upgrade3h(conn)
     conn.executemany('INSERT OR IGNORE INTO areas(id,name) VALUES(?,?)',AREAS)
     conn.commit(); conn.close()
     app.config['DUMMY_HASH']=PH.hash(token())
@@ -135,6 +137,7 @@ def create_app(config=None):
     from .incidents import incidents
     from .accountability import accountability
     from .archives import archives
+    from .creamery_batches import creamery_batches
     app.register_blueprint(central)
     app.register_blueprint(identity,url_prefix='/api')
     app.register_blueprint(operations,url_prefix='/api')
@@ -143,4 +146,5 @@ def create_app(config=None):
     app.register_blueprint(incidents,url_prefix='/api')
     app.register_blueprint(accountability,url_prefix='/api')
     app.register_blueprint(archives,url_prefix='/api')
+    app.register_blueprint(creamery_batches,url_prefix='/api')
     return app

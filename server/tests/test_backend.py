@@ -160,8 +160,38 @@ def test_tasks_and_multi_client_visibility(ctx):
 @pytest.mark.parametrize('area',SITES)
 def test_each_area_has_separate_server_records(ctx,area):
     c=ctx['client']; a=ctx['admin']; p=f'/api/areas/{area}'
-    eq=create_equipment(c,area,a,ctx['second_admin'],{'name':'Synthetic unit','max_c':5}); assert eq.status_code==201
-    rec=c.post(p+'/records',headers=headers(a),json={'activity':'temperature','data':{'equipment_id':eq.json['id'],'temperature_c':3}}); assert rec.status_code==201
+    temperature_data={'temperature_c':3}
+    if area=='bistro-boh':
+        slots_url=p+'/temperature-slots'
+        slots=c.get(slots_url,headers=headers(a)).json
+        equipment_ids=[]
+        for index,slot in enumerate(slots):
+            extra=create_equipment(c,area,a,ctx['second_admin'],{
+                'name':f'Synthetic {slot["slot_type"]} {index+1}',
+                'category':slot['slot_type'],
+                'max_c':5,
+            })
+            equipment_ids.append(extra.json['id'])
+        mapped_equipment={}
+        for slot,equipment_id in zip(slots,equipment_ids):
+            mapped=c.post(f"{slots_url}/{slot['slot_id']}",headers=headers(a),json={
+                'label':f"Synthetic {slot['slot_type']} row",
+                'equipment_id':equipment_id,
+                'confirmed':True,
+                'reason':'Synthetic test mapping',
+            })
+            assert mapped.status_code==204
+            mapped_equipment[slot['slot_id']]=equipment_id
+        temperature_data.update({
+            'equipment_id':mapped_equipment['fridge-1'],
+            'reading_period':'opening',
+            'reading_confirmed':True,
+            'temperature_slot_id':'fridge-1',
+        })
+    else:
+        eq=create_equipment(c,area,a,ctx['second_admin'],{'name':'Synthetic unit','max_c':5}); assert eq.status_code==201
+        temperature_data['equipment_id']=eq.json['id']
+    rec=c.post(p+'/records',headers=headers(a),json={'activity':'temperature','data':temperature_data}); assert rec.status_code==201
     today=datetime.now().date().isoformat(); got=c.get(p+'/records',headers=headers(a),query_string={'from':today,'to':today}).json['records']
     assert len(got)==1 and got[0]['id']==rec.json['id'] and got[0]['area_id']==area
     for other in set(SITES)-{area}:
