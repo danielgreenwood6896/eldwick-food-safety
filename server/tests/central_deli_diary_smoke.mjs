@@ -52,6 +52,28 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
     },{kind,value});
     fields++;
   }
+  async function setTemperature(value) {
+    let remaining=Math.round(Number(value)*10);
+    if(!Number.isInteger(remaining))throw new Error('Temperature smoke values must use tenths of a degree.');
+    const current=await page.evaluate(()=>{
+      const input=document.querySelector('.temperature-form')?.elements.temperature;
+      return input?.value===''||!input?0:Math.round(input.valueAsNumber*10);
+    });
+    remaining-=current;
+    const degrees=Math.trunc(remaining/10),tenths=remaining-degrees*10;
+    const repeat=async(name,count)=>{for(let i=0;i<Math.abs(count);i++)await click('button',name);};
+    await repeat(degrees<0?'Decrease temperature by 1 degree':'Increase temperature by 1 degree',degrees);
+    await repeat(tenths<0?'Decrease temperature by 0.1 degrees':'Increase temperature by 0.1 degrees',tenths);
+    const selected=await page.evaluate(()=>({
+      value:document.querySelector('.temperature-form')?.elements.temperature.valueAsNumber,
+      display:document.querySelector('[data-wheel-current]')?.textContent,
+      accessible:document.querySelector('[data-temperature-wheel]')?.getAttribute('aria-valuetext')
+    }));
+    assert.equal(selected.value,Number(value));
+    assert.equal(selected.display,`${Number(value).toFixed(1)} °C`);
+    assert.equal(selected.accessible,`${Number(value).toFixed(1)} degrees Celsius`);
+    fields++;
+  }
   async function completeChecklist(kind) {
     const bounds=await page.evaluate(kind=>{
       const button=document.querySelector(`.checklist-entry-form[data-kind="${kind}"] [type=submit]`);
@@ -80,11 +102,53 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
     const result=await page.evaluate(()=>{
       const title=document.querySelector('#view h1')?.getBoundingClientRect();
       const button=[...document.querySelectorAll('.diary-grid button')].find(item=>item.getClientRects().length)?.getBoundingClientRect();
-      return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,titleVisible:!!title&&title.top>=0&&title.bottom<=innerHeight,buttonVisible:!!button&&button.left>=0&&button.right<=innerWidth};
+      const wheel=document.querySelector('[data-temperature-wheel]')?.getBoundingClientRect();
+      const picker=document.querySelector('.temperature-picker');
+      const controls=[...(picker?.querySelectorAll('[data-temperature-step]')||[])].map(item=>item.getBoundingClientRect().height);
+      return {
+        viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,
+        titleVisible:!!title&&title.top>=0&&title.bottom<=innerHeight,
+        buttonVisible:!!button&&button.left>=0&&button.right<=innerWidth,
+        wheelVisible:!!wheel&&wheel.width>0&&wheel.left>=0&&wheel.right<=innerWidth,
+        wheelRole:picker?.querySelector('[data-temperature-wheel]')?.getAttribute('role'),
+        controlHeights:controls,
+        fallbackStep:picker?.querySelector('[data-temperature-input]')?.step
+      };
     });
     assert.ok(result.documentWidth<=result.viewport+1,`No horizontal overflow at ${width}px`);
     assert.equal(result.titleVisible,true,`Diary heading must be visible at ${width}px`);
     assert.equal(result.buttonVisible,true,`Opening check action must be visible at ${width}px`);
+    assert.equal(result.wheelVisible,true,`Temperature wheel must be visible at ${width}px`);
+    assert.equal(result.wheelRole,'spinbutton',`Temperature wheel must be exposed as an accessible spinbutton at ${width}px`);
+    assert.equal(result.controlHeights.length,4);
+    assert.ok(result.controlHeights.every(height=>height>=44),`Temperature controls must be touch-sized at ${width}px`);
+    assert.equal(result.fallbackStep,'0.1');
+    return result;
+  }
+  async function checkCompletedLayout(width,height) {
+    await page.cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<=600});
+    const result=await page.evaluate(()=>{
+      const details=document.querySelector('.diary-entry-details');
+      if(!details)throw new Error('Expected completed checks in the diary.');
+      details.open=true;
+      const row=details.querySelector('.completed-check-row');
+      const description=row?.querySelector('.completed-check-description');
+      return {
+        viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,
+        summary:details.querySelector('summary')?.textContent.trim(),
+        text:details.innerText,
+        rowWidth:row?.getBoundingClientRect().width,
+        descriptionWidth:description?.getBoundingClientRect().width,
+        auditVisible:[...details.querySelectorAll('summary')].some(item=>item.textContent.trim()==='Audit details')
+      };
+    });
+    assert.ok(result.documentWidth<=result.viewport+1,`Completed checks must not overflow at ${width}px`);
+    assert.equal(result.summary,'View completed checks');
+    assert.ok(result.rowWidth>0&&result.descriptionWidth>0);
+    assert.match(result.text,/✓ Done/);
+    assert.match(result.text,/Recorded by Synthetic staff/);
+    assert.doesNotMatch(result.text,/Submitted|Checklist version|Passed|\bYes\b|UTC|[0-9a-f]{8}-[0-9a-f-]{27}/i);
+    assert.equal(result.auditVisible,false,'Staff must not receive audit details.');
     return result;
   }
 
@@ -98,8 +162,12 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
   const diaryStarted=Date.now(),startClicks=clicks,startFields=fields;
   assert.equal(await page.evaluate(()=>document.querySelectorAll('.checklist-entry-form .diary-exception-fields[hidden]').length),2);
   await markChecklist('opening');await measureChecklist('opening','4');await completeChecklist('opening');
+  layouts.push(await checkCompletedLayout(390,844));
+  await setTemperature(-0.1);await setTemperature(0);
+  await page.cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await wait(()=>document.body.innerText.includes('Opening checks')&&document.querySelector('.temperature-form'));
-  await fill('Measured temperature (°C) *','8');
+  await setTemperature(8);
+  assert.equal(await page.evaluate(()=>document.querySelector('.temperature-limit-warning')?.hidden),false,'Out-of-range readings must show the existing safety warning.');
   await page.evaluate(()=>{const input=document.querySelector('.temperature-form [name=report_problem]');input.checked=true;input.dispatchEvent(new Event('change',{bubbles:true}));});
   await fill('Immediate corrective action *','Synthetic corrective action: isolated the fictional fridge contents.');
   await fill('What went wrong? *','Fictional temperature above the approved limit.');
@@ -107,7 +175,7 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
   await fill('Follow-up / next step *','Manager to verify disposition and recheck.');
   await click('button','Save reading');
   await wait(()=>[...document.querySelectorAll('.temperature-card p.fail')].some(item=>item.textContent.includes('8 °C')));
-  await fill('Measured temperature (°C) *','4');
+  await setTemperature(4);
   await click('button','Save reading');
   await wait(()=>!document.querySelector('.temperature-form'));
   await markChecklist('closing');await measureChecklist('closing','4');await completeChecklist('closing');
@@ -119,6 +187,12 @@ export async function runDeliDiarySmoke({page,passwords,url}) {
   await signIn('manager');
   if(await page.evaluate(()=>document.querySelector('#area-select')?.value!=='deli'))await selectDeliIfNeeded();
   await wait(()=>!!document.querySelector('#diary-signoff-form'));
+  const auditDetails=await page.evaluate(()=>{
+    const details=[...document.querySelectorAll('.audit-details')].find(item=>item.querySelector('summary')?.textContent.trim()==='Audit details');
+    return {available:Boolean(details),text:details?.innerText||''};
+  });
+  assert.equal(auditDetails.available,true,'Authorised managers must be able to open audit details.');
+  assert.match(auditDetails.text,/Checklist version ID/);
   await select('Review outcome','satisfactory');
   await click('button','Sign off today’s diary');
   await wait(()=>document.body.innerText.includes('Reviewed — satisfactory'));

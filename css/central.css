@@ -62,3 +62,38 @@
   body.deli-diary .diary-watermark{color:#333}
   body.deli-diary .diary-print-entry{break-inside:avoid}
 }
+
+.completed-checklist{min-width:0}
+.completed-check-meta{margin:8px 0 12px}
+.completed-check-rows{display:grid;gap:10px}
+.completed-check-row{min-width:0;border:1px solid var(--line);border-radius:8px;padding:12px}
+.completed-check-description{display:block;max-width:100%;overflow-wrap:anywhere;font-size:1.05rem}
+.completed-check-status{display:inline-block;margin-top:7px;font-weight:700}
+.completed-check-status.good{color:#17643e}
+.completed-check-status.bad{color:#8b2525}
+.completed-check-row p{margin:7px 0 0;overflow-wrap:anywhere}
+.completed-check-photo{display:block;max-width:min(100%,240px);max-height:240px;margin-top:8px}
+.completed-check-exception{border-left:4px solid #9b2929;padding:10px 14px;margin:12px 0;background:#fff7f7;overflow-wrap:anywhere}
+.completed-check-exception h4,.completed-check-exception p{margin:5px 0}
+.audit-details{margin-top:12px}
+.audit-details summary,.temperature-direct-entry summary{cursor:pointer;font-weight:700}
+.audit-details dl{display:grid;grid-template-columns:minmax(150px,1fr) 2fr;gap:5px 12px;overflow-wrap:anywhere}
+.audit-details dt{font-weight:700}
+.audit-details dd{margin:0;white-space:pre-wrap}
+.temperature-picker{display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,.42fr);gap:10px;align-items:center;margin:8px 0}
+.temperature-label{font-weight:700;margin:12px 0 4px}
+.temperature-wheel{height:172px;min-width:0;display:flex;flex-direction:column;justify-content:center;align-items:center;overflow:hidden;border:1px solid var(--line);border-radius:12px;background:linear-gradient(#eef3f2,#fff 28%,#fff 72%,#eef3f2);touch-action:none;user-select:none;cursor:ns-resize}
+.temperature-wheel:focus-visible{outline:3px solid #38585b;outline-offset:2px}
+.temperature-wheel-neighbour{height:24px;color:#526466;font-size:.9rem;line-height:24px}
+.temperature-wheel-current{display:block;width:100%;padding:8px 4px;border-block:1px solid var(--line);background:#eef5f4;text-align:center;font-size:clamp(1.45rem,6vw,2.1rem);line-height:1.25}
+.temperature-wheel-controls{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.temperature-wheel-controls .btn{min-width:0;min-height:48px;padding:7px 4px}
+.temperature-direct-entry{margin:10px 0}
+.temperature-direct-entry .field{margin:8px 0}
+@media(max-width:600px){
+  .completed-check-row{padding:10px}
+  .audit-details dl{display:block}
+  .audit-details dd{margin:0 0 9px}
+  .temperature-picker{grid-template-columns:minmax(0,1fr) minmax(96px,.45fr);gap:8px}
+  .temperature-wheel{height:162px}
+}

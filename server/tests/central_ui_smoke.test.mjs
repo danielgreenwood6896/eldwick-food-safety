@@ -80,6 +80,46 @@ test('daily checklists use one inline completion form with opt-in exception deta
   assert.match(smoke,/completeChecklist\('closing'\)/);
 });
 
+test('completed checklist answers are readable to staff with technical details restricted to managers',async()=>{
+  const [script,styles,smoke]=await Promise.all([
+    readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
+    readFile(new URL('../../css/central.css',import.meta.url),'utf8'),
+    readFile(new URL('./central_deli_diary_smoke.mjs',import.meta.url),'utf8')
+  ]);
+  const completed=script.slice(script.indexOf('function completedChecklistHtml'),script.indexOf('function operationalRecordText'));
+  assert.match(script,/<summary>View completed checks<\/summary>/);
+  assert.match(completed,/Recorded by \$\{e\(record\.display_name\)\} · \$\{e\(ukTime\(record\.submitted_at\)\)\}/);
+  assert.match(completed,/✓ Done/);
+  assert.match(completed,/Needs attention/);
+  assert.match(completed,/Corrective action/);
+  assert.match(completed,/auditDetailsHtml\(record\)/);
+  assert.match(script,/function auditDetailsHtml\(record\)\{\s*if\(!isManager\(\)\)return ''/);
+  assert.doesNotMatch(completed,/Submitted|Checklist version|UTC|record\.checklist_version\b/);
+  assert.match(styles,/\.completed-check-description\{display:block;max-width:100%;overflow-wrap:anywhere/);
+  assert.match(smoke,/checkCompletedLayout\(390,844\)/);
+  assert.match(smoke,/Staff must not receive audit details/);
+  assert.match(smoke,/Authorised managers must be able to open audit details/);
+});
+
+test('Deli fridge readings use an accessible tenth-degree wheel with direct-entry fallback',async()=>{
+  const [script,styles,smoke]=await Promise.all([
+    readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
+    readFile(new URL('../../css/central.css',import.meta.url),'utf8'),
+    readFile(new URL('./central_deli_diary_smoke.mjs',import.meta.url),'utf8')
+  ]);
+  const picker=script.slice(script.indexOf('function temperaturePicker'),script.indexOf('function addDictationControls'));
+  assert.match(picker,/role="spinbutton"/);
+  assert.match(picker,/aria-valuetext="No temperature selected"/);
+  assert.match(picker,/data-temperature-step="-10"/);
+  assert.match(picker,/data-temperature-step="10"/);
+  assert.match(picker,/step="0\.1" inputmode="decimal" name="temperature"/);
+  assert.match(script,/function stepTemperature\(form,steps\)/);
+  assert.match(script,/Math\.abs\(temperature\*10-Math\.round\(temperature\*10\)\)>1e-8/);
+  assert.match(styles,/\.temperature-wheel\{[^}]*touch-action:none/);
+  assert.match(smoke,/setTemperature\(-0\.1\)/);
+  assert.match(smoke,/Out-of-range readings must show the existing safety warning/);
+});
+
 test('smoke covers safe question removal and stale proposal refresh',async()=>{
   const [script,smoke]=await Promise.all([
     readFile(new URL('../../js/central.js',import.meta.url),'utf8'),

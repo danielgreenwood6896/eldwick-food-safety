@@ -64,7 +64,7 @@ async function legacyTodayView(area) {
 const adminScreens=[
   ['checklists','Safe methods & checklists'],['incidents','Incidents'],['weekly-reviews','Weekly reviews'],['approvals','Safety approvals'],
   ['staff','Staff'],['equipment','Equipment'],['tasks','Tasks'],['schedule','Schedules'],
-  ['notifications','Notifications'],['daily-reports','Daily reports'],['audit','Audit'],
+  ['notifications','Notifications'],['daily-reports','Daily reports'],['audit','Audit details'],
 ];
 function administrationView(){
   const links=adminScreens.filter(([id])=>id!=='approvals'||isManager()).concat(S.user.role==='admin'?[['overall-officers','Overall review officers'],['settings','Settings']]:[]);
@@ -95,6 +95,7 @@ function setExceptionVisibility(container,visible){
   section.querySelectorAll('input,textarea,select').forEach(field=>{field.disabled=!visible;});
 }
 function updateDiaryExceptionFields(target){
+  if(target.matches('[data-temperature-input]'))updateTemperatureWheel(target.form);
   const temperature=target.closest('.temperature-form');
   if(temperature){
     const value=temperature.elements.temperature.valueAsNumber;
@@ -123,6 +124,55 @@ function updateDiaryExceptionFields(target){
 }
 function exceptionData(form){
   return {problem:form.elements.problem.value,affected:form.elements.affected.value,follow_up:form.elements.follow_up.value,follow_up_status:form.elements.follow_up_status.value};
+}
+function updateTemperatureWheel(form){
+  const wheel=form?.querySelector('[data-temperature-wheel]');
+  const input=form?.elements.temperature;
+  if(!wheel||!input)return;
+  const value=input.value===''?null:input.valueAsNumber;
+  const current=Number.isFinite(value)?value:null;
+  const currentLabel=wheel.querySelector('[data-wheel-current]');
+  currentLabel.textContent=current===null?'Choose a temperature':`${current.toFixed(1)} °C`;
+  wheel.querySelectorAll('[data-wheel-offset]').forEach(item=>{
+    item.textContent=current===null?'':`${(current+Number(item.dataset.wheelOffset)/10).toFixed(1)} °C`;
+  });
+  if(current===null){
+    wheel.removeAttribute('aria-valuenow');
+    wheel.setAttribute('aria-valuetext','No temperature selected');
+  }else{
+    wheel.setAttribute('aria-valuenow',String(current));
+    wheel.setAttribute('aria-valuetext',`${current.toFixed(1)} degrees Celsius`);
+  }
+}
+function stepTemperature(form,steps){
+  const input=form?.elements.temperature;
+  if(!input||!Number.isInteger(steps))return;
+  const current=input.value===''?0:input.valueAsNumber;
+  const tenths=Math.round(current*10)+steps;
+  if(!Number.isFinite(current)||!Number.isSafeInteger(tenths))return;
+  input.value=(tenths/10).toFixed(1);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+}
+function temperaturePicker(){
+  return `<div class="temperature-picker">
+    <div class="temperature-wheel" data-temperature-wheel role="spinbutton" tabindex="0" aria-label="Measured temperature in degrees Celsius" aria-orientation="vertical" aria-valuetext="No temperature selected">
+      <span class="temperature-wheel-neighbour" data-wheel-offset="-2" aria-hidden="true"></span>
+      <span class="temperature-wheel-neighbour" data-wheel-offset="-1" aria-hidden="true"></span>
+      <strong class="temperature-wheel-current" data-wheel-current>Choose a temperature</strong>
+      <span class="temperature-wheel-neighbour" data-wheel-offset="1" aria-hidden="true"></span>
+      <span class="temperature-wheel-neighbour" data-wheel-offset="2" aria-hidden="true"></span>
+    </div>
+    <div class="temperature-wheel-controls" aria-label="Temperature adjustment">
+      <button class="btn" type="button" data-temperature-step="-10" aria-label="Decrease temperature by 1 degree">−1°</button>
+      <button class="btn" type="button" data-temperature-step="-1" aria-label="Decrease temperature by 0.1 degrees">−0.1°</button>
+      <button class="btn" type="button" data-temperature-step="1" aria-label="Increase temperature by 0.1 degrees">+0.1°</button>
+      <button class="btn" type="button" data-temperature-step="10" aria-label="Increase temperature by 1 degree">+1°</button>
+    </div>
+  </div>
+  <p class="muted">Swipe up to increase or down to decrease. The wheel also works with arrow keys.</p>
+  <details class="temperature-direct-entry"><summary>Type a temperature instead</summary>
+    <label class="field"><span>Temperature in °C</span><input type="number" step="0.1" inputmode="decimal" name="temperature" data-temperature-input></label>
+  </details>`;
 }
 function addDictationControls(){
   document.querySelectorAll('textarea:not([data-dictation-ready])').forEach(textarea=>{
@@ -183,7 +233,7 @@ function checklistCard(kind,versions,records){
   return `<section class="card diary-checks"><div class="diary-card-head"><div><p class="eyebrow">${e(labelText.toUpperCase())}</p><h2>${e(labelText)} checks</h2></div><span class="diary-status ${entry?.passed?'good':entry?'bad':''}">${e(state)}</span></div>
     ${!version?`<p class="warn">No ${e(labelText.toLowerCase())} checklist is configured. An authorised manager must configure and approve it.</p>`:!questions.length?'<p class="muted">No active questions are due today.</p>':entry?`<p class="muted">Recorded by ${e(entry.display_name)} · ${e(ukTime(entry.submitted_at))}${entry.passed?'':' · problem and corrective action recorded'}</p>`:canWrite()?checklistForm(kind,version,questions):'<p class="muted">No checks have been recorded today.</p>'}
       ${entry&&!entry.passed?`<p class="warn">A failed check is recorded. Review its corrective action and follow-up below.</p>`:''}
-      ${entry?`<details class="diary-entry-details"><summary>View recorded answers</summary>${recordHtml(entry,versions,[])}</details>`:''}
+      ${entry?`<details class="diary-entry-details"><summary>View completed checks</summary>${recordHtml(entry,versions,[])}</details>`:''}
   </section>`;
 }
 function checklistForm(kind,version,questions){
@@ -214,7 +264,7 @@ function temperatureCard(item,records){
     ${required===null?`<p class="warn">The monitoring frequency is blank or not an explicit daily count. Ask a manager to verify the approved frequency; satisfactory sign-off is blocked until it is clear.</p>`:''}
     ${history.map(r=>`<p class="${r.passed?'pass':'fail'}">${e(r.data.temperature_c)} °C · ${e(ukTime(r.submitted_at))} · ${e(r.display_name)}${r.passed?'':` · Action: ${e(r.corrective_action)}`}</p>`).join('')}
     ${canWrite()&&(!required||history.length<required)?`<form class="diary-entry-form temperature-form" data-equipment="${e(item.id)}" data-min="${range[0]??''}" data-max="${range[1]??''}">
-      <label class="field"><span>Measured temperature (°C) *</span><input type="number" step="any" inputmode="decimal" name="temperature" required></label>
+      <p class="temperature-label">Measured temperature *</p>${temperaturePicker()}
       <p class="fail temperature-limit-warning" hidden>Outside the approved limit — choose Report a Problem and record the corrective action.</p>
       <label class="checkline problem-toggle"><input type="checkbox" name="report_problem">Report a Problem</label>
       <div class="temperature-exception" hidden>
@@ -434,8 +484,45 @@ function detailsOf(record,versions,equipment){
   return fields;
 }
 function recordHtml(r,versions,equipment){
+  if(r.activity==='opening'||r.activity==='closing')return completedChecklistHtml(r,versions);
   const details=detailsOf(r,versions,equipment);
   return `<article class="record-entry"><h3>${e(r.activity)} · ${r.author_status==='unverified_import'?'<span class="bad-t">Unverified import</span>':r.passed?'<span class="pass">Passed</span>':'<span class="bad-t">Problem</span>'}</h3><dl><dt>Submitted</dt><dd>${e(ukTime(r.submitted_at))} UK <small>(${e(r.submitted_at)} UTC)</small></dd><dt>Employee</dt><dd>${e(r.display_name)}${r.author_status==='unverified_import'?' · import operator; original author unverified':''}</dd>${r.original_at?`<dt>Original date</dt><dd>${e(ukTime(r.original_at))} UK · unverified import</dd>`:''}${r.checklist_version!==null?`<dt>Checklist version</dt><dd>${e(r.checklist_version)} · ${e(r.checklist_version_id)}</dd>`:''}${details.map(([k,v,img])=>`<dt>${e(k)}</dt><dd>${img?`<img src="${e(v)}" alt="Attached record photograph">`:e(v)}</dd>`).join('')}<dt>Corrective action</dt><dd>${e(r.corrective_action||'None recorded')}</dd>${(r.corrections||[]).map(c=>`<dt>Linked correction</dt><dd>${e(c.correction)}\nReason: ${e(c.reason)}\n${e(ukTime(c.created_at))} UK · user ${e(c.user_id)}</dd>`).join('')}</dl></article>`;
+}
+function auditDetailsHtml(record){
+  if(!isManager())return '';
+  return `<details class="audit-details"><summary>Audit details</summary><dl>
+    <dt>Record ID</dt><dd>${e(record.id||'—')}</dd>
+    <dt>Recorded by user ID</dt><dd>${e(record.user_id||'—')}</dd>
+    <dt>Submitted timestamp (UTC)</dt><dd>${e(record.submitted_at||'—')}</dd>
+    <dt>Checklist version</dt><dd>${e(record.checklist_version??'—')}</dd>
+    <dt>Checklist version ID</dt><dd>${e(record.checklist_version_id||'—')}</dd>
+    ${record.author_status?`<dt>Author status</dt><dd>${e(record.author_status)}</dd>`:''}
+    ${(record.corrections||[]).map(c=>`<dt>Linked correction</dt><dd>${e(c.correction)} · reason: ${e(c.reason)} · ${e(c.created_at)} · user ${e(c.user_id)}</dd>`).join('')}
+  </dl></details>`;
+}
+function completedChecklistHtml(record,versions){
+  const data=record.data||{},answers=data.answers||{};
+  const version=versions.find(item=>item.id===record.checklist_version_id);
+  const rows=Object.entries(answers).map(([id,answer])=>{
+    const question=version?.questions.find(item=>item.id===id);
+    const result=String(answer.answer||'').toLowerCase();
+    const good=result==='yes'||answer.answer===true;
+    const bad=result==='no'||answer.answer===false;
+    const status=good?'✓ Done':bad?'✗ Needs attention':'Recorded';
+    const temperature=answer.temperature_c!==undefined?`<p>Measured temperature: ${e(answer.temperature_c)} °C</p>`:'';
+    const note=answer.note?`<p>Note: ${e(answer.note)}</p>`:'';
+    const photo=typeof answer.photo==='string'&&/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(answer.photo)?`<img class="completed-check-photo" src="${e(answer.photo)}" alt="Photo attached to this check">`:'';
+    return `<article class="completed-check-row"><strong class="completed-check-description">${e(question?.text||'Recorded check')}</strong><span class="completed-check-status ${good?'good':bad?'bad':''}">${status}</span>${temperature}${note}${photo}</article>`;
+  }).join('');
+  const exception=data.exception||{};
+  const issue=!record.passed?`<section class="completed-check-exception"><h4>Problem and corrective action</h4>
+    ${exception.problem?`<p><strong>What went wrong:</strong> ${e(exception.problem)}</p>`:''}
+    ${exception.affected?`<p><strong>Affected food or equipment:</strong> ${e(exception.affected)}</p>`:''}
+    <p><strong>Corrective action:</strong> ${e(record.corrective_action||'No corrective action was recorded.')}</p>
+    ${exception.follow_up?`<p><strong>Follow-up:</strong> ${e(exception.follow_up)}${exception.follow_up_status?` · ${exception.follow_up_status==='outstanding'?'Manager follow-up required':'Completed'}`:''}</p>`:''}
+  </section>`:'';
+  return `<article class="completed-checklist"><p class="completed-check-meta">Recorded by ${e(record.display_name)} · ${e(ukTime(record.submitted_at))}</p>
+    <div class="completed-check-rows">${rows||'<p>No check answers are available.</p>'}</div>${issue}${auditDetailsHtml(record)}</article>`;
 }
 function operationalRecordText(r){
   const d=r.data||{};
@@ -720,6 +807,38 @@ document.addEventListener('change',event=>{
     else selectArea(event.target.value).catch(err=>message(err.message,true));
   }
 });
+document.addEventListener('keydown',event=>{
+  const wheel=event.target.closest?.('[data-temperature-wheel]');
+  if(!wheel)return;
+  const steps={ArrowUp:1,ArrowDown:-1,PageUp:10,PageDown:-10}[event.key];
+  if(steps===undefined)return;
+  event.preventDefault();
+  stepTemperature(wheel.closest('.temperature-form'),steps);
+});
+document.addEventListener('pointerdown',event=>{
+  const wheel=event.target.closest?.('[data-temperature-wheel]');
+  if(!wheel||event.button!==0)return;
+  wheel.setPointerCapture?.(event.pointerId);
+  wheel.dataset.pointerId=String(event.pointerId);
+  wheel.dataset.pointerY=String(event.clientY);
+});
+document.addEventListener('pointermove',event=>{
+  const wheel=event.target.closest?.('[data-temperature-wheel]');
+  if(!wheel||wheel.dataset.pointerId!==String(event.pointerId))return;
+  const last=Number(wheel.dataset.pointerY);
+  const steps=Math.trunc((last-event.clientY)/26);
+  if(!steps)return;
+  event.preventDefault();
+  stepTemperature(wheel.closest('.temperature-form'),steps);
+  wheel.dataset.pointerY=String(last-steps*26);
+});
+for(const name of ['pointerup','pointercancel'])document.addEventListener(name,event=>{
+  const wheel=event.target.closest?.('[data-temperature-wheel]');
+  if(wheel?.dataset.pointerId===String(event.pointerId)){
+    delete wheel.dataset.pointerId;
+    delete wheel.dataset.pointerY;
+  }
+});
 document.addEventListener('click',async event=>{
   const practice=event.target.closest('[data-practice-name]');
   if(practice){
@@ -739,6 +858,11 @@ document.addEventListener('click',async event=>{
     else if(/^\d$/.test(key)&&S.practicePin.length<4)S.practicePin+=key;
     $('#practice-pin').textContent=S.practicePin.padEnd(4,'•');
     $('#practice-sign-in').disabled=!S.practiceName||S.practicePin.length!==4;
+    return;
+  }
+  const temperatureStep=event.target.closest('[data-temperature-step]');
+  if(temperatureStep){
+    stepTemperature(temperatureStep.closest('.temperature-form'),Number(temperatureStep.dataset.temperatureStep));
     return;
   }
   const nav=event.target.closest('[data-screen]');if(nav){event.preventDefault();S.editor=null;S.screen=nav.dataset.screen;await render();return;}
@@ -832,6 +956,7 @@ document.addEventListener('submit',async event=>{
       const equipment=S.diaryEquipment.find(x=>x.id===form.dataset.equipment);
       if(!equipment)throw new Error('Equipment configuration changed. Reload the diary.');
       const temperature=form.elements.temperature.valueAsNumber;
+      if(!Number.isFinite(temperature)||Math.abs(temperature*10-Math.round(temperature*10))>1e-8)throw new Error('Choose or enter a temperature in 0.1 °C increments.');
       const failed=(equipment.min_c!==null&&temperature<equipment.min_c)||(equipment.max_c!==null&&temperature>equipment.max_c);
       const reportProblem=form.elements.report_problem.checked;
       if(failed&&!reportProblem)throw new Error('The reading is outside the approved limit. Choose Report a Problem and record the corrective action.');
