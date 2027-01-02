@@ -25,12 +25,22 @@ async function api(path, method='GET', payload) {
   return response.status===204?null:response.json();
 }
 function chrome() {
+  if(document.body.dataset.demoReadOnly==='true'){
+    const signingIn=!S.user;
+    $('.brand small').textContent=signingIn?'FOOD SAFETY HUB · READ-ONLY DEMONSTRATION':'FOOD SAFETY HUB · CENTRAL DEVELOPMENT';
+    $('.prototype').hidden=signingIn;
+    document.title=signingIn?'Eldwick Creamery | Read-only demonstration':'Eldwick Creamery | Food Safety Hub · central development';
+  }
   if(!S.user){$('#account').innerHTML='';$('#nav').hidden=true;$('#nav').innerHTML='';return;}
   $('#account').innerHTML=`<div><b>${e(S.user.display_name)}</b><small> · ${e(S.user.role.toUpperCase())}</small></div><label>Area<select id="area-select" aria-label="Operational area"><option value="">Select an area</option>${S.user.areas.map(a=>`<option value="${e(a)}" ${a===S.area?'selected':''}>${e(label(a))}</option>`).join('')}</select></label><button class="btn small" data-action="logout">Log out</button>`;
   const links=[['today',"Today's Diary"],...(canWrite()?[['record','New record']]:[['checklists','Checklists']]),['records','Records & Reports'],...(S.area==='creamery'?[['makesheets','Makesheets & Batches']]:[]),...(S.area==='bistro-foh'?[['licensing','Licensing & Incidents']]:[]),...(S.user.demo_read_only?[['weekly-reviews','Weekly review']]:[]),...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer||S.user.demo_read_only?[['four-weekly-reviews','Four-week review']]:[])];
   $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${(S.screen===id||id==='records'&&S.screen==='report')?'on':''}">${name}</a>`).join('');
 }
 function loginView() {
+  if(document.body.dataset.demoReadOnly==='true'){
+    $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">READ-ONLY DEMONSTRATION</p><h1>Sign in</h1><p>Choose your name to sign in.</p><form id="demo-login-form"><div class="practice-accounts" aria-label="Demonstration accounts"><button type="button" class="practice-account" data-demo-name="Marlon" aria-pressed="false"><strong>Marlon</strong></button><button type="button" class="practice-account" data-demo-name="Louisa" aria-pressed="false"><strong>Louisa</strong></button></div><div id="demo-password-fields" hidden><label class="field"><span id="selected-demo-name">Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></div></form></section>`;
+    return;
+  }
   $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="text" inputmode="email" placeholder="Email or practice username" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p><details><summary>Set or reset your password</summary><p>Use the single-use token issued by an authorised administrator.</p><form id="reset-password-form"><label class="field"><span>Reset token</span><input name="token" type="password" autocomplete="off" required></label><label class="field"><span>New password (at least 12 characters)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button class="btn" type="submit">Set password</button></form></details></section>`;
   fetch('/api/practice-accounts',{headers:{Accept:'application/json'},cache:'no-store'}).then(r=>r.ok?r.json():null).then(accounts=>{
     if(!Array.isArray(accounts)||!accounts.length)return;
@@ -1393,6 +1403,23 @@ for(const name of ['pointerup','pointercancel'])document.addEventListener(name,e
   }
 });
 document.addEventListener('click',async event=>{
+  const demoAccount=event.target.closest('[data-demo-name]');
+  if(demoAccount){
+    const form=$('#demo-login-form');
+    if(!form||form.dataset.submitting==='true')return;
+    const emails={Marlon:'marlon-demo@example.test',Louisa:'louisa-demo@example.test'};
+    const email=emails[demoAccount.dataset.demoName];
+    if(!email)return;
+    form.dataset.email=email;
+    document.querySelectorAll('[data-demo-name]').forEach(button=>{
+      button.classList.toggle('selected',button===demoAccount);
+      button.setAttribute('aria-pressed',String(button===demoAccount));
+    });
+    $('#selected-demo-name').textContent=`${demoAccount.dataset.demoName}'s password`;
+    $('#demo-password-fields').hidden=false;
+    form.elements.password.value='';form.elements.password.focus();
+    return;
+  }
   const licensingCategory=event.target.closest('[data-licensing-category]');
   if(licensingCategory){
     const form=$('#licensing-incident-form');
@@ -1453,13 +1480,24 @@ async function submitPracticeLogin(){
 }
 document.addEventListener('submit',async event=>{
   const form=event.target;event.preventDefault();
+  if(form.id==='demo-login-form'){
+    if(form.dataset.submitting==='true')return;
+    form.dataset.submitting='true';
+  }
   if(form.classList.contains('checklist-entry-form')){
     if(form.dataset.submitting==='true')return;
     form.dataset.submitting='true';
   }
   const button=form.querySelector('[type="submit"]');if(button)button.disabled=true;
   try {
-    if(form.id==='practice-pin-form'){
+    if(form.id==='demo-login-form'){
+      if(!form.dataset.email)throw new Error('Choose your name before signing in.');
+      let logged;
+      try{logged=await api('/login','POST',{email:form.dataset.email,password:form.elements.password.value});}
+      finally{form.elements.password.value='';}
+      S.token=logged.token;S.user=logged.user;S.area='';S.screen='areas';
+      await render();message(`Signed in as ${S.user.display_name}.`);
+    }else if(form.id==='practice-pin-form'){
       await submitPracticeLogin();
     }else if(form.id==='licensing-config-form'){
       const lines=name=>form.elements[name].value.split('\n').map(value=>value.trim()).filter(Boolean);
@@ -1701,6 +1739,7 @@ document.addEventListener('submit',async event=>{
     }
   }catch(err){message(err.message,true);}finally{
     if(button)button.disabled=false;
+    if(form.id==='demo-login-form')form.dataset.submitting='false';
     if(form.classList.contains('checklist-entry-form'))form.dataset.submitting='false';
   }
 });

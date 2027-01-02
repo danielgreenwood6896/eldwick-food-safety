@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
+import {runInNewContext} from 'node:vm';
 import {assertPublishedChecklistHistory} from './central_ui_smoke.mjs';
 
 const pageFor = (opening,closing) => {
@@ -77,6 +78,79 @@ test('practice login uses compact masked PIN with automatic submission and dupli
   assert.match(styles,/\.practice-accounts\{[^}]*max-height:132px[^}]*overflow-y:auto/);
   assert.doesNotMatch(script,/data-pin-key/);
   assert.doesNotMatch(script,/console\.(log|info|debug).*practicePin/i);
+});
+
+test('demo login selects separate identities and submits the entered password',async()=>{
+  const script=await readFile(new URL('../../js/central.js',import.meta.url),'utf8');
+  for(const name of ['Marlon','Louisa']){
+    const listeners={};
+    const classes=()=>({toggle(){},contains(){return false;}});
+    const nodes={
+      '#view':{innerHTML:''},'#account':{innerHTML:''},'#nav':{innerHTML:'',hidden:true},
+      '#message':{textContent:'',className:''},'.brand small':{textContent:''},'.prototype':{hidden:false},
+      '#selected-demo-name':{textContent:''},'#demo-password-fields':{hidden:true},
+    };
+    const password={value:'',focus(){this.focused=true;}};
+    const submit={disabled:false};
+    const form={id:'demo-login-form',dataset:{},elements:{password},classList:classes(),
+      querySelector:()=>submit};
+    nodes['#demo-login-form']=form;
+    const buttons=['Marlon','Louisa'].map(value=>({
+      dataset:{demoName:value},classList:classes(),setAttribute(key,state){this[key]=state;},
+      closest(selector){return selector==='[data-demo-name]'?this:null;}
+    }));
+    const calls=[];
+    let releaseLogin;
+    const document={
+      body:{dataset:{demoReadOnly:'true'},classList:classes()},
+      querySelector:selector=>nodes[selector],
+      querySelectorAll:selector=>selector==='[data-demo-name]'?buttons:[],
+      addEventListener:(type,handler)=>{listeners[type]=handler;}
+    };
+    const fetch=async(url,options)=>{
+      calls.push({url,options});
+      if(JSON.parse(options.body).password==='wrong password'){
+        return {ok:false,status:401,json:async()=>({error:'Invalid credentials'})};
+      }
+      await new Promise(resolve=>{releaseLogin=resolve;});
+      return {ok:true,status:200,json:async()=>({token:'test-token',user:{display_name:name,role:'eho',areas:[],demo_read_only:true}})};
+    };
+    runInNewContext(script,{document,fetch,URLSearchParams,Intl,Date,console,
+      setTimeout:()=>0,clearTimeout(){}});
+    assert.match(nodes['#view'].innerHTML,/data-demo-name="Marlon"/);
+    assert.match(nodes['#view'].innerHTML,/data-demo-name="Louisa"/);
+    assert.match(nodes['#view'].innerHTML,/id="demo-password-fields" hidden/);
+    assert.match(nodes['#view'].innerHTML,/name="password" type="password"/);
+    assert.doesNotMatch(nodes['#view'].innerHTML,/CENTRAL DEVELOPMENT|practice-pin-form|reset-password-form/);
+    assert.equal(nodes['.prototype'].hidden,true);
+    assert.equal(calls.length,0);
+    const chosen=buttons.find(button=>button.dataset.demoName===name);
+    const other=buttons.find(button=>button!==chosen);
+    await listeners.click({target:other});
+    password.value='discard on account change';
+    await listeners.click({target:chosen});
+    assert.equal(nodes['#demo-password-fields'].hidden,false);
+    assert.equal(nodes['#selected-demo-name'].textContent,`${name}'s password`);
+    assert.equal(chosen['aria-pressed'],'true');
+    assert.equal(password.focused,true);
+    assert.equal(password.value,'');
+    password.value='wrong password';
+    await listeners.submit({target:form,preventDefault(){}});
+    assert.equal(nodes['#message'].textContent,'Invalid credentials');
+    assert.equal(password.value,'');
+    password.value='fictional password';
+    const pending=listeners.submit({target:form,preventDefault(){}});
+    await listeners.submit({target:form,preventDefault(){}});
+    await listeners.click({target:other});
+    assert.equal(form.dataset.email,`${name.toLowerCase()}-demo@example.test`);
+    assert.equal(calls.length,2);
+    assert.equal(calls[1].url,'/api/login');
+    assert.deepEqual(JSON.parse(calls[1].options.body),{email:`${name.toLowerCase()}-demo@example.test`,password:'fictional password'});
+    releaseLogin();
+    await pending;
+    assert.equal(password.value,'');
+    assert.match(nodes['#view'].innerHTML,/Choose your area/);
+  }
 });
 
 test('opening and closing checklists are separate collapsible workflow sections',async()=>{
