@@ -398,13 +398,17 @@ function addDictationControls(){
 function checklistCard(kind,versions,records){
   const version=versions[0],questions=version?version.questions.filter(due):[];
   const entry=records.filter(r=>r.activity===kind).sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at))[0];
+  const openingEntry=records.filter(r=>r.activity==='opening').sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at))[0];
+  const closingEntry=records.filter(r=>r.activity==='closing').sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at))[0];
   const labelText=kind==='opening'?'Opening':'Closing';
-  let state=!version?'Not configured':!questions.length?'No checks due':entry?(entry.passed?'Completed':'Problem recorded'):'Not completed';
-  return `<section class="card diary-checks"><div class="diary-card-head"><div><p class="eyebrow">${e(labelText.toUpperCase())}</p><h2>${e(labelText)} checks</h2></div><span class="diary-status ${entry?.passed?'good':entry?'bad':''}">${e(state)}</span></div>
+  let state=!version?'Not configured':!questions.length?'No checks due':entry?(entry.passed?'Completed':'Problem recorded'):'Not started';
+  const due=Boolean(version&&questions.length);
+  const open=kind==='opening'?(due&&!entry):(due&&!closingEntry&&Boolean(openingEntry?.passed));
+  return `<details class="card diary-checks diary-check-section" data-check-kind="${e(kind)}" ${open?'open':''}><summary class="diary-check-heading"><span><p class="eyebrow">${e(labelText.toUpperCase())} CHECKS</p><strong>${e(labelText)} Checks</strong></span><span class="diary-status diary-section-status ${entry?.passed?'good':entry?'bad':''}">${e(state)}</span></summary><div class="diary-check-content">
     ${!version?`<p class="warn">No ${e(labelText.toLowerCase())} checklist is configured. An authorised manager must configure and approve it.</p>`:!questions.length?'<p class="muted">No active questions are due today.</p>':entry?`<p class="muted">Recorded by ${e(entry.display_name)} · ${e(ukTime(entry.submitted_at))}${entry.passed?'':' · problem and corrective action recorded'}</p>`:canWrite()?checklistForm(kind,version,questions):'<p class="muted">No checks have been recorded today.</p>'}
       ${entry&&!entry.passed?`<p class="warn">A failed check is recorded. Review its corrective action and follow-up below.</p>`:''}
       ${entry?`<details class="diary-entry-details"><summary>View completed checks</summary>${recordHtml(entry,versions,[])}</details>`:''}
-  </section>`;
+  </div></details>`;
 }
 function bohInlineTemperatureSection(period){
   if(!S.diaryTemperatureSlots.length)return '<p class="warn">No BOH temperature units are configured.</p>';
@@ -462,8 +466,16 @@ function checklistForm(kind,version,questions){
 function updateChecklistProgress(form){
   const buttons=[...form.querySelectorAll('[data-action="checklist-toggle-complete"]')];
   const complete=buttons.filter(button=>button.dataset.completed==='true').length;
+  const problems=buttons.filter(button=>button.closest('.checklist-item')?.dataset.problemActive==='true').length;
   const output=form.querySelector('.checklist-progress');
   if(output)output.textContent=`${complete} of ${form.dataset.questionCount} checks marked complete`;
+  const section=form.closest('.diary-check-section');
+  const status=section?.querySelector('.diary-section-status');
+  if(status&&!section.querySelector('.diary-entry-details')){
+    const state=problems?'Problem recorded':complete||problems?'In progress':'Not started';
+    status.textContent=state;
+    status.className=`diary-status diary-section-status ${problems?'bad':''}`;
+  }
 }
 function temperatureReadingsDone(period){
   if(!['opening','closing'].includes(period)||S.diaryTemperatureSlots.length!==5)return false;
@@ -977,10 +989,11 @@ function areaReviewSummary(area){
   const statuses=Object.entries(area.completion_summary).map(([category,counts])=>`<li><strong>${e(category)}</strong>: ${Object.entries(counts).map(([status,count])=>`${e(status)} ${e(count)}`).join(' · ')}</li>`).join('');
   const incomplete=area.incomplete_checks.map(x=>`<li>${e(x.date)} · ${e(x.category)} · ${e(x.status)}${x.title?` · ${e(x.title)}`:''}</li>`).join('');
   const exceptions=area.exceptions.map(x=>`<li>${e(x.activity)} · ${e(x.problem)} · ${e(x.display_name)} · ${e(ukTime(x.submitted_at))}<br>Action: ${e(x.corrective_action||'None recorded')} · follow-up ${e(x.follow_up_status)}</li>`).join('');
-  const temps=area.temperature_exceptions.map(x=>`<li>${e(x.equipment||'Equipment')} · ${e(x.temperature_c??'—')} °C · ${e(x.problem)} · ${e(ukTime(x.submitted_at))}</li>`).join('');
+  const temps=area.temperature_readings?.length?area.temperature_readings.map(x=>`<li>${e(x.equipment||'Equipment')} · ${e(x.temperature_c??'—')} °C · ${x.passed?'Satisfactory':'Problem recorded'} · ${e(ukTime(x.submitted_at))} · ${e(x.display_name)}${x.limits_at_reading?` · limits ${e(x.limits_at_reading.min_c??'—')} to ${e(x.limits_at_reading.max_c??'—')} °C`:''}${x.corrective_action?` · Action: ${e(x.corrective_action)}`:''}</li>`).join(''):'';
+  const equipment=area.equipment_readings?.length?area.equipment_readings.map(x=>`<li>${e(x.equipment)} · monitored ${e(x.monitoring_frequency||'not configured')} · limits ${e(x.current_limits.min_c??'—')} to ${e(x.current_limits.max_c??'—')} °C</li>`).join(''):'';
   const incidents=area.unresolved_incidents.map(x=>`<li>${e(x.category)} · ${e(x.status)} · ${e(x.description)} · reported ${e(ukTime(x.reported_at))}</li>`).join('');
   const changes=area.procedure_changes.map(x=>`<li>${e(x.source)} · ${e(x.entity)} · ${e(JSON.stringify(x.change))} · ${e(ukTime(x.created_at))}</li>`).join('');
-  return `<section class="card"><h2>${e(area.area_name)}</h2><h3>Completion by category</h3><ul>${statuses}</ul><h3>Outstanding checks</h3>${incomplete?`<ul>${incomplete}</ul>`:'<p>None identified.</p>'}<h3>Exceptions and corrective actions</h3>${exceptions?`<ul>${exceptions}</ul>`:'<p>No failed records in this period.</p>'}<h3>Equipment and temperature exceptions</h3>${temps?`<ul>${temps}</ul>`:'<p>None recorded.</p>'}<h3>Outstanding incidents</h3>${incidents?`<ul>${incidents}</ul>`:'<p>None currently unresolved.</p>'}<h3>Procedure changes</h3>${changes?`<ul>${changes}</ul>`:'<p>No recorded procedure changes in this period.</p>'}</section>`;
+  return `<section class="card"><h2>${e(area.area_name)}</h2><h3>Completion by category</h3><ul>${statuses}</ul><h3>Outstanding checks</h3>${incomplete?`<ul>${incomplete}</ul>`:'<p>None identified.</p>'}<h3>Exceptions and corrective actions</h3>${exceptions?`<ul>${exceptions}</ul>`:'<p>No failed records in this period.</p>'}<h3>All equipment readings</h3>${temps?`<ul>${temps}</ul>`:'<p>No temperature readings recorded.</p>'}<h3>Configured equipment</h3>${equipment?`<ul>${equipment}</ul>`:'<p>No equipment is configured.</p>'}<h3>Outstanding incidents</h3>${incidents?`<ul>${incidents}</ul>`:'<p>None currently unresolved.</p>'}<h3>Procedure changes</h3>${changes?`<ul>${changes}</ul>`:'<p>No recorded procedure changes in this period.</p>'}</section>`;
 }
 function reviewHistory(history){
   return `<section class="card"><h2>Immutable review history</h2>${history.length?history.map(review=>`<article class="record-entry"><strong>${e(reviewStatusLabel(review.status))}</strong> · ${e(review.reviewer_name)} · ${e(ukTime(review.submitted_at))}<p>${e(review.comments)}</p>${review.summary?.outstanding_management_actions?.length?`<p>${review.summary.outstanding_management_actions.length} open management action(s) in this snapshot.</p>`:''}</article>`).join(''):'<p>No review has been recorded for this period.</p>'}</section>`;
@@ -990,7 +1003,7 @@ async function weeklyReviewView(area){
   const url=`/areas/${encodeURIComponent(area)}/weekly-reviews?week_start=${encodeURIComponent(S.weeklyPeriodStart)}`;
   const result=await api(url),summary=result.summary,actions=summary.outstanding_management_actions||[];
   return `${heading('Weekly area review',`${label(area)} · completed UK week ${summary.period_start} to ${summary.period_end}`)}
-    <form id="weekly-period-form" class="card no-print">${ffield('week_start','Week starting Monday',S.weeklyPeriodStart,'date','required')}<button class="btn" type="submit">Load week</button></form>
+    <form id="weekly-period-form" class="card no-print">${ffield('week_start','Week starting Monday',S.weeklyPeriodStart,'date','required')}<div class="toolbar"><button class="btn" type="submit">Load week</button>${S.user.demo_read_only?'':`<button class="btn primary" type="button" data-action="generate-pdf" data-document-type="weekly_manager_review" data-period-start="${e(S.weeklyPeriodStart)}" data-period-end="${e(summary.period_end)}">Archive weekly PDF</button>`}</div></form>
     ${areaReviewSummary(summary)}
     <section class="card"><h2>Review findings</h2>${summary.findings.length?`<ul>${summary.findings.map(x=>`<li>${e(x.kind.replaceAll('_',' '))} · ${e(JSON.stringify(x))}</li>`).join('')}</ul>`:'<p>No incomplete checks, unresolved exceptions, or open incidents identified by the snapshot.</p>'}</section>
     ${S.user.demo_read_only?'':`<form id="weekly-review-form" class="no-print"><section class="card"><h2>Manager review and sign-off</h2><p>Signing records that you reviewed this completed week; it does not mark missing or unresolved work satisfactory.</p><label class="field"><span>Reviewer comments *</span><textarea name="comments" required maxlength="4000"></textarea></label></section>
@@ -1005,7 +1018,7 @@ async function fourWeeklyReviewView(){
   const areas=summary.areas.map(areaReviewSummary).join('');
   const overdue=summary.overdue_weekly_reviews.map(item=>`<li>${e(item.area_name)} · ${e(item.week_start)}–${e(item.week_end)} · ${e(item.status)}${item.reviewer_name?` · ${e(item.reviewer_name)} · ${e(ukTime(item.submitted_at))}`:''}</li>`).join('');
   return `<div class="area-heading"><div><p class="eyebrow">ALL FOUR OPERATIONAL AREAS</p><h1>Four-weekly accountable-officer review</h1><p>${e(result.officer_name)} · completed UK weeks ${e(summary.period_start)} to ${e(summary.period_end)}</p></div></div>
-    <form id="four-weekly-period-form" class="card no-print">${ffield('period_start','First Monday of the four-week period',S.fourWeeklyPeriodStart,'date','required')}<button class="btn" type="submit">Load period</button></form>
+    <form id="four-weekly-period-form" class="card no-print">${ffield('period_start','First Monday of the four-week period',S.fourWeeklyPeriodStart,'date','required')}<div class="toolbar"><button class="btn" type="submit">Load period</button>${S.user.demo_read_only?'':`<button class="btn primary" type="button" data-action="generate-pdf" data-document-type="four_weekly_owner_review" data-period-start="${e(S.fourWeeklyPeriodStart)}" data-period-end="${e(summary.period_end)}">Archive four-weekly PDF</button>`}</div></form>
     <section class="card"><h2>Consolidated completion summary by area</h2>${summary.completion_by_area.map(area=>`<article class="record-entry"><strong>${e(area.area_name)}</strong><ul>${Object.entries(area.completion_summary).map(([category,counts])=>`<li>${e(category)}: ${Object.entries(counts).map(([status,count])=>`${e(status)} ${e(count)}`).join(' · ')}</li>`).join('')}</ul></article>`).join('')}</section>
     ${areas}
     <section class="card"><h2>Overdue weekly reviews</h2>${overdue?`<ul>${overdue}</ul>`:'<p>All weekly reviews in this period are recorded.</p>'}</section>
@@ -1068,9 +1081,9 @@ async function action(button){
   }
   if(what==='generate-pdf'){
     const saved=await api(`/areas/${encodeURIComponent(S.area)}/archives/generate`,'POST',{
-      document_type:'inspection_record',
-      period_start:S.from,
-      period_end:S.to,
+      document_type:button.dataset.documentType||'inspection_record',
+      period_start:button.dataset.periodStart||S.from,
+      period_end:button.dataset.periodEnd||S.to,
     });
     await render();
     message(`PDF archived with SHA-256 ${saved.sha256}.`);

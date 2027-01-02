@@ -274,6 +274,15 @@ def test_practice_demo_pin_and_private_pdf_archive(ctx):
     assert metadata.json['sha256']==generated.json['sha256']
     download=c.get('/api/archives/'+ident+'/download',headers=headers(owner))
     assert download.status_code==200 and download.data.startswith(b'%PDF-')
+    correction=c.post('/api/areas/deli/archives/generate',headers=headers(owner),json={
+        'document_type':'daily_diary_correction','period_start':today,'period_end':today,
+        'corrected_from':ident,
+    })
+    assert correction.status_code==201
+    assert correction.json['version']==2
+    assert correction.json['id']!=ident
+    corrected=c.get('/api/archives/'+correction.json['id']+'/download',headers=headers(owner))
+    assert corrected.status_code==200 and corrected.data.startswith(b'%PDF-')
     assert c.get('/api/archives',headers=headers(ctx['tokens']['eho'])).status_code==200
 
 

@@ -150,6 +150,14 @@ def test_deli_satisfactory_day_signoff_and_area_isolation(ctx):
     assert client.get('/api/areas/deli/records', headers=headers(ctx['tokens']['staff']), query_string={
         'from': today, 'to': today,
     }).status_code == 403
+    archive=client.post('/api/areas/deli/archives/generate',headers=headers(manager),json={
+        'document_type':'daily_diary','period_start':today,'period_end':today,
+    })
+    assert archive.status_code==201
+    download=client.get('/api/archives/'+archive.json['id']+'/download',headers=headers(manager))
+    assert download.status_code==200
+    assert b'Synthetic Deli fridge' in download.data
+    assert b'temperature 3.4 C' in download.data or b'temperature 4.1 C' in download.data
 
 
 def test_daily_checks_do_not_require_the_optional_manager_note(ctx):

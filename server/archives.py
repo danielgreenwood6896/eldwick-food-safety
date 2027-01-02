@@ -28,6 +28,36 @@ def pdf_escape(text):
     return str(text).replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
+def record_pdf_line(row, conn=None):
+    payload = json.loads(row["data"])
+    data = payload if isinstance(payload, dict) else {}
+    activity = row["activity"]
+    if activity == "temperature":
+        equipment = data.get("equipment_name_at_reading")
+        if not equipment and data.get("equipment_id") and conn is not None:
+            item = conn.execute("SELECT name FROM equipment WHERE id=?", (data['equipment_id'],)).fetchone()
+            equipment = item['name'] if item else data.get("equipment_id")
+        equipment = equipment or "Equipment"
+        limits = data.get("limits_at_reading") or {}
+        limit_text = f"limits {limits.get('min_c', 'none')} to {limits.get('max_c', 'none')} C"
+        exception = data.get("exception") or {}
+        detail = f"{equipment} | temperature {data.get('temperature_c')} C | {limit_text}"
+        if exception:
+            detail += f" | problem: {exception.get('problem')} | affected: {exception.get('affected')} | follow-up: {exception.get('follow_up')} ({exception.get('follow_up_status')})"
+    elif activity in ("opening", "closing"):
+        detail = " | ".join(
+            f"{question_id}: {answer.get('answer', 'No answer')}"
+            for question_id, answer in (data.get("answers") or {}).items()
+        )
+    else:
+        detail = json.dumps(data, ensure_ascii=False)
+    return (
+        f"{activity} | {row['submitted_at']} | {row['display_name']} | "
+        f"{'satisfactory' if row['passed'] else 'problem'} | "
+        f"corrective action: {row['corrective_action'] or 'none'} | {detail}"
+    )
+
+
 def make_pdf(title, body_lines):
     lines = ["SFBB-aligned digital document - not an official FSA-issued document", title]
     lines.extend(str(line) for line in body_lines)
@@ -116,12 +146,9 @@ def generate_archive(area):
             "SELECT * FROM records WHERE area_id=? AND submitted_at>=? AND submitted_at<? ORDER BY submitted_at,id",
             (area, from_value + "T00:00:00.000Z", to_value + "T23:59:59.999Z"),
         ).fetchall()
+        lines.append("Record details:")
         for row in rows:
-            payload = json.loads(row["data"])
-            lines.append(
-                f"{row['activity']} | {row['submitted_at']} | {row['display_name']} | "
-                f"{'passed' if row['passed'] else 'problem'} | corrective action: {row['corrective_action'] or 'none'} | {json.dumps(payload, ensure_ascii=False)}"
-            )
+            lines.append(record_pdf_line(row, conn))
     pdf = make_pdf(title, lines)
     directory = archive_directory()
     file_path = directory / f"{ident}.pdf"

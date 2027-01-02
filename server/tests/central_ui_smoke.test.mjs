@@ -79,6 +79,20 @@ test('practice login uses compact masked PIN with automatic submission and dupli
   assert.doesNotMatch(script,/console\.(log|info|debug).*practicePin/i);
 });
 
+test('opening and closing checklists are separate collapsible workflow sections',async()=>{
+  const [script,styles]=await Promise.all([
+    readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
+    readFile(new URL('../../css/central.css',import.meta.url),'utf8')
+  ]);
+  assert.match(script,/diary-check-section/);
+  assert.match(script,/data-check-kind="\$\{e\(kind\)\}"/);
+  assert.match(script,/const open=kind==='opening'/);
+  assert.match(script,/Not started/);
+  assert.match(script,/In progress/);
+  assert.match(script,/updateChecklistProgress/);
+  assert.match(styles,/\.diary-check-heading\{display:flex/);
+});
+
 test('daily checklists use one inline completion form with opt-in exception details',async()=>{
   const [script,smoke]=await Promise.all([
     readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
