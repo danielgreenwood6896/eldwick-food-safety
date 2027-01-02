@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: eldwick-v2i-readonly-demo
+    runtime: python
+    plan: free
+    autoDeploy: false
+    buildCommand: pip install -r server/requirements.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT server.render_demo:application
+    healthCheckPath: /central
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: RENDER_DEMO_DIR
+        value: /tmp/eldwick-v2i-readonly-demo
+      - key: MARLON_DEMO_PASSWORD
+        sync: false
+      - key: LOUISA_DEMO_PASSWORD
+        sync: false
