@@ -151,6 +151,36 @@ def test_inspector_expiry_and_login_lockout(ctx):
     for _ in range(5): assert c.post('/api/login',json={'email':'none@example.test','password':password()}).status_code==401
     assert c.post('/api/login',json={'email':'none@example.test','password':password()}).status_code==429
 
+def test_practice_demo_pin_and_private_pdf_archive(ctx):
+    c=ctx['client']; app=ctx['app']; owner=ctx['admin']
+    assert c.get('/api/practice-accounts').status_code==404
+    app.config['PRACTICE_FIXTURE_MODE']=True
+    app.config['PRACTICE_LOGIN_ALIASES']={
+        'staff':{'email':'admin@example.test','password':'fictional-staff-secret'},
+        'manager':{'email':'manager@example.test','password':'fictional-manager-secret'},
+    }
+    accounts=c.get('/api/practice-accounts')
+    assert accounts.status_code==200
+    assert {item['name'] for item in accounts.json}=={'Daniel','Marlon'}
+    assert c.post('/api/login',json={'email':'Daniel','password':'1234'}).status_code==200
+    assert c.post('/api/login',json={'email':'Marlon','password':'1234'}).status_code==200
+    assert c.post('/api/login',json={'email':'Daniel','password':'9999'}).status_code==401
+    app.config['PRACTICE_FIXTURE_MODE']=False
+
+    today=datetime.now().date().isoformat()
+    generated=c.post('/api/areas/deli/archives/generate',headers=headers(owner),json={
+        'document_type':'daily_diary','period_start':today,'period_end':today,
+    })
+    assert generated.status_code==201
+    ident=generated.json['id']
+    metadata=c.get('/api/archives/'+ident,headers=headers(owner))
+    assert metadata.status_code==200
+    assert metadata.json['sha256']==generated.json['sha256']
+    download=c.get('/api/archives/'+ident+'/download',headers=headers(owner))
+    assert download.status_code==200 and download.data.startswith(b'%PDF-')
+    assert c.get('/api/archives',headers=headers(ctx['tokens']['eho'])).status_code==200
+
+
 def test_practice_username_aliases_require_explicit_fixture_mode(ctx):
     c=ctx['client']; app=ctx['app']
     staff_password=password(); manager_password=password()

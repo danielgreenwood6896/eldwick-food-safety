@@ -232,6 +232,36 @@ def _window_summary(conn, area, start, end, asof):
             'created_at': row['created_at'],
         })
 
+    temperature_readings = []
+    for row in conn.execute(
+        "SELECT * FROM records WHERE area_id=? AND activity='temperature' AND submitted_at>=? AND submitted_at<? AND submitted_at<=? ORDER BY submitted_at,id",
+        (area, start_ts, end_ts, cutoff),
+    ).fetchall():
+        data = json.loads(row['data'])
+        temperature_readings.append({
+            'record_id': row['id'],
+            'submitted_at': row['submitted_at'],
+            'display_name': row['display_name'],
+            'equipment_id': data.get('equipment_id'),
+            'equipment': data.get('equipment_name_at_reading') or data.get('equipment_id'),
+            'temperature_c': data.get('temperature_c'),
+            'limits_at_reading': data.get('limits_at_reading'),
+            'passed': bool(row['passed']),
+            'corrective_action': row['corrective_action'],
+        })
+
+    equipment_readings = {}
+    for item in conn.execute(
+        "SELECT id,name,min_c,max_c,monitoring_frequency FROM equipment WHERE area_id=? ORDER BY name",
+        (area,),
+    ).fetchall():
+        equipment_readings[item['id']] = {
+            'equipment_id': item['id'],
+            'equipment': item['name'],
+            'monitoring_frequency': item['monitoring_frequency'],
+            'current_limits': {'min_c': item['min_c'], 'max_c': item['max_c']},
+        }
+
     findings = [
         {'kind': 'incomplete_check', **item}
         for item in incomplete_checks
@@ -255,6 +285,8 @@ def _window_summary(conn, area, start, end, asof):
         'exceptions': exceptions,
         'outstanding_corrective_actions': corrective_actions,
         'temperature_exceptions': temperature_exceptions,
+        'temperature_readings': temperature_readings,
+        'equipment_readings': list(equipment_readings.values()),
         'unresolved_incidents': unresolved_incidents,
         'procedure_changes': procedure_changes,
         'findings': findings,

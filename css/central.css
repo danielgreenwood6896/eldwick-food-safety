@@ -33,6 +33,18 @@
 .admin-link{display:flex;justify-content:space-between;align-items:center;gap:10px;border:1px solid var(--line);border-radius:9px;padding:14px;text-decoration:none}
 .admin-back{margin:0 0 10px}
 @media(max-width:680px){.diary-grid{grid-template-columns:1fr}.diary-print-header{display:block}.diary-watermark{text-align:left;margin-top:12px}}
+.practice-accounts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+.practice-account{border:1px solid var(--line);border-radius:10px;background:#fff;padding:14px;text-align:left}
+.practice-account.selected{border:3px solid #38585b;background:#eef5f4}
+.practice-account strong,.practice-account small{display:block}
+.pin-display{display:flex;justify-content:space-between;align-items:center;border:1px solid var(--line);border-radius:8px;padding:12px;margin:10px 0}
+#practice-pin{font-size:1.6rem;letter-spacing:.35rem}
+.pin-keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+.pin-keypad button{min-height:48px;font-size:1.05rem}
+.dictation-toolbar{display:flex;align-items:center;gap:8px;margin-top:6px}
+.dictation-status{font-size:.85rem;color:#455}
+.dictation-button.listening{background:#8b2525;color:#fff}
+@media(max-width:600px){.practice-accounts{grid-template-columns:1fr}.dictation-toolbar{align-items:flex-start;flex-direction:column}}
 @media print{
   body.deli-diary header,body.deli-diary #nav,body.deli-diary .prototype,body.deli-diary #message,body.deli-diary noscript{display:none!important}
   body.deli-diary main#view{padding:0!important;margin:0!important;max-width:none!important}

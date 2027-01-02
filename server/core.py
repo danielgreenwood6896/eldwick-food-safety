@@ -134,6 +134,7 @@ def create_app(config=None):
     from .management_reports import management_reports
     from .incidents import incidents
     from .accountability import accountability
+    from .archives import archives
     app.register_blueprint(central)
     app.register_blueprint(identity,url_prefix='/api')
     app.register_blueprint(operations,url_prefix='/api')
@@ -141,4 +142,5 @@ def create_app(config=None):
     app.register_blueprint(management_reports,url_prefix='/api')
     app.register_blueprint(incidents,url_prefix='/api')
     app.register_blueprint(accountability,url_prefix='/api')
+    app.register_blueprint(archives,url_prefix='/api')
     return app

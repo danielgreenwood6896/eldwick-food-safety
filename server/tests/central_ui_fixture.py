@@ -36,14 +36,20 @@ if not args.reuse_existing:
 if not args.reuse_existing:
  c=app.test_client();tok=c.post('/api/login',json={'email':'admin@example.test','password':pw['admin']}).json['token']; hdr={'Authorization':'Bearer '+tok}
  for role,areas in [('manager',['deli','bistro-foh']),('staff',['deli']),('eho',['deli']),('reviewer',['deli'])]:
-  d={'email':role+'@example.test','display_name':'Synthetic '+role,'password':pw[role],'role':role,'areas':areas}
+  if args.enable_practice_logins and role=='staff':
+   d={'email':aliases['staff']['email'],'display_name':'Daniel','password':pw['staff'],'role':'admin','areas':[]}
+  elif args.enable_practice_logins and role=='manager':
+   d={'email':aliases['manager']['email'],'display_name':'Marlon','password':pw['manager'],'role':'manager','areas':areas}
+  else:
+   d={'email':role+'@example.test','display_name':'Synthetic '+role,'password':pw[role],'role':role,'areas':areas}
   if role=='reviewer': d['role']='manager'
   if role=='eho': d['expires_at']=(datetime.now(timezone.utc)+timedelta(hours=2)).isoformat(timespec='milliseconds').replace('+00:00','Z')
   r=c.post('/api/users',json=d,headers=hdr);assert r.status_code==201,r.json
  reviewer_id=c.get('/api/users',headers=hdr).json
  reviewer_id=next(x['id'] for x in reviewer_id if x['email']=='reviewer@example.test')
  assert c.post('/api/areas/deli/approval-grants',json={'user_id':reviewer_id,'enabled':True},headers=hdr).status_code==204
- manager_token=c.post('/api/login',json={'email':'manager@example.test','password':pw['manager']}).json['token']
+ manager_email=aliases['manager']['email'] if args.enable_practice_logins else 'manager@example.test'
+ manager_token=c.post('/api/login',json={'email':manager_email,'password':pw['manager']}).json['token']
  manager_hdr={'Authorization':'Bearer '+manager_token}
  q={'id':'synthetic-q1','text':'Fictional readiness check','instructions':'Synthetic only','active':True,'mandatory':True,'recurrence':'daily','temperature':False,'note':False,'photo':False,'min':None,'max':None}
  optional_q={**q,'id':'synthetic-optional-q','text':'Fictional optional readiness note','mandatory':False}

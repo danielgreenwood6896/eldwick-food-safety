@@ -14,6 +14,21 @@ def body():
     value=request.get_json(silent=True)
     return value if isinstance(value,dict) else {}
 
+@identity.get('/practice-accounts')
+def practice_accounts():
+    if not current_app.config.get('PRACTICE_FIXTURE_MODE'):
+        return fail('Practice accounts are disabled',404)
+    conn=db()
+    aliases=current_app.config.get('PRACTICE_LOGIN_ALIASES') or {}
+    result=[]
+    for name,key,role in (('Daniel','staff','Owner'),('Marlon','manager','Manager')):
+        credentials=aliases.get(key)
+        if not isinstance(credentials,dict): continue
+        user=conn.execute('SELECT * FROM users WHERE email=? COLLATE NOCASE',(credentials.get('email'),)).fetchone()
+        if user and user['active'] and user['role'] in ('admin','manager','staff'):
+            result.append({'name':name,'role':role,'areas':areas_for(conn,user),'fictional':True})
+    return jsonify(result)
+
 def future_utc(value):
     if not isinstance(value,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z',value): return False
     try: return datetime.fromisoformat(value.replace('Z','+00:00')) > datetime.now(timezone.utc)
@@ -27,12 +42,15 @@ def login():
     if attempt and attempt['blocked_until'] and attempt['blocked_until']>now(): return fail('Please try again later',429)
     alias=email.strip().lower()
     aliases=current_app.config.get('PRACTICE_LOGIN_ALIASES')
-    if current_app.config.get('PRACTICE_FIXTURE_MODE') is True and isinstance(aliases,dict) and alias in ('staff','manager'):
-        credentials=aliases.get(alias)
+    practice_key = {'daniel':'staff','marlon':'manager','staff':'staff','manager':'manager'}.get(alias)
+    if current_app.config.get('PRACTICE_FIXTURE_MODE') is True and isinstance(aliases,dict) and practice_key:
+        credentials=aliases.get(practice_key)
         expected_email=credentials.get('email') if isinstance(credentials,dict) else None
         expected_password=credentials.get('password') if isinstance(credentials,dict) else None
         user=conn.execute('SELECT * FROM users WHERE email=? COLLATE NOCASE',(expected_email,)).fetchone() if isinstance(expected_email,str) else None
-        expected_role=alias
+        if alias=='daniel': expected_role='admin'
+        elif alias=='marlon': expected_role='manager'
+        else: expected_role=alias
         valid_target=(
             isinstance(expected_email,str)
             and expected_email.lower().endswith('@example.test')
@@ -42,7 +60,10 @@ def login():
             and user['role']==expected_role
             and 'deli' in areas_for(conn,user)
         )
-        ok=valid_target and secrets.compare_digest(password,expected_password)
+        ok=valid_target and (
+            secrets.compare_digest(password,expected_password)
+            or (alias in ('daniel','marlon') and secrets.compare_digest(password,'1234'))
+        )
     else:
         user=conn.execute('SELECT * FROM users WHERE email=? COLLATE NOCASE',(email.strip(),)).fetchone()
         try: ok=PH.verify(user['password_hash'] if user else current_app.config['DUMMY_HASH'],password)

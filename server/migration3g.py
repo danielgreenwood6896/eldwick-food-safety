@@ -83,4 +83,31 @@ def upgrade(conn):
         BEFORE DELETE ON closure_history BEGIN
             SELECT RAISE(ABORT,'closure history is append-only');
         END;
+
+        CREATE TABLE IF NOT EXISTS pdf_archives (
+            id TEXT PRIMARY KEY,
+            area_id TEXT NOT NULL REFERENCES areas(id),
+            document_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            period_start TEXT,
+            period_end TEXT,
+            source_record_id TEXT,
+            source_version TEXT,
+            generated_at TEXT NOT NULL,
+            created_by TEXT NOT NULL REFERENCES users(id),
+            file_path TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1,
+            corrected_from TEXT REFERENCES pdf_archives(id)
+        );
+        CREATE INDEX IF NOT EXISTS pdf_archives_area_type
+            ON pdf_archives(area_id,document_type,generated_at);
+        CREATE TRIGGER IF NOT EXISTS no_pdf_archive_update
+        BEFORE UPDATE ON pdf_archives BEGIN
+            SELECT RAISE(ABORT,'PDF archives are immutable');
+        END;
+        CREATE TRIGGER IF NOT EXISTS no_pdf_archive_delete
+        BEFORE DELETE ON pdf_archives BEGIN
+            SELECT RAISE(ABORT,'PDF archives are immutable');
+        END;
     ''')

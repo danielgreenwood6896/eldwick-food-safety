@@ -2,7 +2,7 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const names = {'bistro-foh':'Bistro Front of House','bistro-boh':'Bistro Back of House','deli':'The Deli','creamery':'Eldwick Creamery'};
-const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,formVersion:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[],weeklyPeriodStart:'',fourWeeklyPeriodStart:''};
+const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,formVersion:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[],weeklyPeriodStart:'',fourWeeklyPeriodStart:'',practiceName:'',practicePin:''};
 const label = id => names[id] || id;
 const isManager = () => S.user && ['admin','manager'].includes(S.user.role);
 const canWrite = () => S.user && ['admin','manager','staff'].includes(S.user.role);
@@ -13,7 +13,7 @@ function ukToday() { return new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Lo
 function dateMinus(day,n) { const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-n);return d.toISOString().slice(0,10); }
 function ukTime(iso) { if(!iso)return '—'; const d=new Date(iso);return Number.isNaN(d.getTime())?String(iso):new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',dateStyle:'medium',timeStyle:'short'}).format(d); }
 function due(q) { const now=new Date(), wk=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'long'}).format(now), day=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'numeric'}).format(now)); return q.active && (q.recurrence==='daily'||(q.recurrence==='weekly'&&wk==='Monday')||(q.recurrence==='monthly'&&day===1)); }
-function resetSession() { S.token=null; S.user=null; S.area=''; S.editor=null; S.formVersion=null; S.from=''; S.to=''; S.query=''; S.userEdit=null; S.equipmentEdit=null; S.taskEdit=null; S.resetSecret=null; S.completeTaskId=null; S.dailyDay=null; S.dailyArea=null; S.notificationRules=null; S.screen='areas'; S.generation++; }
+function resetSession() { S.token=null; S.user=null; S.area=''; S.editor=null; S.formVersion=null; S.from=''; S.to=''; S.query=''; S.userEdit=null; S.equipmentEdit=null; S.taskEdit=null; S.resetSecret=null; S.completeTaskId=null; S.dailyDay=null; S.dailyArea=null; S.notificationRules=null; S.practiceName=''; S.practicePin=''; S.screen='areas'; S.generation++; }
 async function api(path, method='GET', payload) {
   const opts={method,cache:'no-store',headers:{Accept:'application/json'}};
   if(S.token) opts.headers.Authorization='Bearer '+S.token;
@@ -30,7 +30,13 @@ function chrome() {
   const links=[['today',"Today's Diary"],['record','New record'],['records','Records & Reports'],...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer?[['four-weekly-reviews','Four-week review']]:[])];
   $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${(S.screen===id||id==='records'&&S.screen==='report')?'on':''}">${name}</a>`).join('');
 }
-function loginView() { $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="text" inputmode="email" placeholder="Email or practice username" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p><details><summary>Set or reset your password</summary><p>Use the single-use token issued by an authorised administrator.</p><form id="reset-password-form"><label class="field"><span>Reset token</span><input name="token" type="password" autocomplete="off" required></label><label class="field"><span>New password (at least 12 characters)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button class="btn" type="submit">Set password</button></form></details></section>`; }
+function loginView() {
+  $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="text" inputmode="email" placeholder="Email or practice username" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p><details><summary>Set or reset your password</summary><p>Use the single-use token issued by an authorised administrator.</p><form id="reset-password-form"><label class="field"><span>Reset token</span><input name="token" type="password" autocomplete="off" required></label><label class="field"><span>New password (at least 12 characters)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button class="btn" type="submit">Set password</button></form></details></section>`;
+  fetch('/api/practice-accounts',{headers:{Accept:'application/json'},cache:'no-store'}).then(r=>r.ok?r.json():null).then(accounts=>{
+    if(!Array.isArray(accounts)||!accounts.length)return;
+    $('#view').innerHTML=`<section class="card narrow hero practice-login"><p class="eyebrow">FICTIONAL PRACTICE MODE</p><h1>Staff selection</h1><p>Choose a fictional demonstration identity, then enter its numeric PIN.</p><form id="practice-pin-form" data-practice="true"><div class="practice-accounts">${accounts.map(account=>`<button type="button" class="practice-account" data-practice-name="${e(account.name)}"><strong>${e(account.name)}</strong><small>Fictional ${e(account.role)}</small></button>`).join('')}</div><div class="pin-display" aria-live="polite"><span id="selected-practice-name">Choose a staff member</span><output id="practice-pin" aria-label="PIN">••••</output></div><div class="pin-keypad" aria-label="Numeric PIN keypad">${['1','2','3','4','5','6','7','8','9','Clear','0','Back'].map(key=>`<button type="button" data-pin-key="${e(key)}">${e(key)}</button>`).join('')}</div><button class="btn primary" type="submit" id="practice-sign-in" disabled>Sign in</button></form><p class="muted">Demonstration only. The shared PIN is not valid outside isolated practice mode.</p></section>`;
+  }).catch(()=>{});
+}
 function areasView(){return `<section class="intro"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Choose your area</h1><p>Only areas authorised to your account are listed.</p></section><div class="site-grid">${S.user.areas.map(a=>`<button class="site-card" data-action="select-area" data-area="${e(a)}"><strong>${e(label(a))}</strong><span>Open area →</span></button>`).join('')||'<p>No areas are assigned to this account.</p>'}</div>`;}
 function heading(title,detail='') {return `${adminBackLink()}<div class="area-heading"><div><p class="eyebrow">${e(label(S.area))}</p><h1>${e(title)}</h1>${detail?`<p>${e(detail)}</p>`:''}</div></div>`;}
 async function recordsFor(area,from,to) {
@@ -120,6 +126,61 @@ function updateDiaryExceptionFields(target){
 }
 function exceptionData(form){
   return {problem:form.elements.problem.value,affected:form.elements.affected.value,follow_up:form.elements.follow_up.value,follow_up_status:form.elements.follow_up_status.value};
+}
+function addDictationControls(){
+  document.querySelectorAll('textarea:not([data-dictation-ready])').forEach(textarea=>{
+    textarea.dataset.dictationReady='true';
+    const field=textarea.closest('label')||textarea.parentElement;
+    if(!field)return;
+    const toolbar=document.createElement('div');
+    toolbar.className='dictation-toolbar';
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='btn small dictation-button';
+    button.textContent='Microphone';
+    const status=document.createElement('span');
+    status.className='dictation-status';
+    status.setAttribute('aria-live','polite');
+    const recognitionCtor=window.SpeechRecognition||window.webkitSpeechRecognition;
+    button.addEventListener('click',()=>{
+      if(!recognitionCtor){
+        status.textContent='Dictation unavailable; you can continue typing normally.';
+        return;
+      }
+      if(!window.confirm('Speech recognition may send audio to the browser provider. No audio is stored by this application. Continue for this fictional record?')){
+        status.textContent='Dictation cancelled.';
+        return;
+      }
+      const recognition=new recognitionCtor();
+      recognition.continuous=false;recognition.interimResults=true;recognition.lang='en-GB';
+      let transcript='';
+      status.textContent='Listening…';
+      button.classList.add('listening');
+      recognition.onresult=event=>{
+        transcript=Array.from(event.results).map(result=>result[0].transcript).join('');
+        status.textContent=`Recognised: ${transcript} — review and confirm`;
+      };
+      recognition.onend=()=>{
+        button.classList.remove('listening');
+        if(!transcript){status.textContent='No speech recognised; no text was changed.';return;}
+        if(window.confirm(`Add this recognised text?\\n\\n${transcript}`)){
+          const separator=textarea.value.trim()?' ':'';
+          textarea.value=`${textarea.value.trim()}${separator}${transcript}`;
+          textarea.dispatchEvent(new Event('input',{bubbles:true}));
+          status.textContent='Recognised text added; review it before submitting.';
+        }else{
+          status.textContent='Recognised text cancelled; no text was changed.';
+        }
+      };
+      recognition.onerror=event=>{
+        button.classList.remove('listening');
+        status.textContent=event.error==='not-allowed'?'Microphone permission denied; typing is available.':'Dictation unavailable; typing is available.';
+      };
+      try{recognition.start();}catch(error){status.textContent='Dictation could not start; typing is available.';button.classList.remove('listening');}
+    });
+    toolbar.append(button,status);
+    field.append(toolbar);
+  });
 }
 function checklistCard(kind,versions,records){
   const version=versions[0],questions=version?version.questions.filter(due):[];
@@ -230,7 +291,7 @@ async function render(){
   const gen=++S.generation; chrome(); document.body.classList.toggle('deli-diary',Boolean(S.user&&S.area==='deli'&&S.screen==='today')); if(!S.user){loginView();return;}
   if(S.screen==='four-weekly-reviews'&&S.user.overall_review_officer){
     $('#view').innerHTML='<section class="card">Loading consolidated review…</section>';
-    try {const html=await fourWeeklyReviewView();if(gen===S.generation&&S.user)$('#view').innerHTML=html;}
+    try {const html=await fourWeeklyReviewView();if(gen===S.generation&&S.user){$('#view').innerHTML=html;addDictationControls();}}
     catch(err){if(gen===S.generation&&S.user)$('#view').innerHTML=`<section class="card"><h1>Unable to load</h1><p class="bad-t">${e(err.message)}</p><button class="btn" data-action="refresh">Try again</button></section>`;message(err.message,true);}
     return;
   }
@@ -258,7 +319,7 @@ async function render(){
     else if(S.screen==='task-complete'&&canWrite()) html=await taskCompletionView(area);
     else if(S.screen==='records'||S.screen==='report') html=await recordsView(area,true);
     else html=areasView();
-    if(gen===S.generation && area===S.area && S.user) $('#view').innerHTML=html;
+    if(gen===S.generation && area===S.area && S.user){$('#view').innerHTML=html;addDictationControls();}
   }catch(err){if(gen===S.generation && S.user) $('#view').innerHTML=`<section class="card"><h1>Unable to load</h1><p class="bad-t">${e(err.message)}</p><button class="btn" data-action="refresh">Try again</button></section>`;message(err.message,true);}
 }
 function questionSummary(q){return `<li>${e(q.text)} ${q.active?'':'<strong>(inactive)</strong>'} · ${e(q.recurrence)}${q.mandatory?' · mandatory':''}${q.temperature?' · temperature':''}${q.safety_critical?' · safety-critical':''}${q.note?' · note required':''}${q.photo?' · photo required':''}${q.instructions?`<br><small>${e(q.instructions)}</small>`:''}${q.temperature||q.min!=null||q.max!=null?`<br><small>Limits: ${q.min==null?'—':e(q.min)} to ${q.max==null?'—':e(q.max)} °C</small>`:''}</li>`;}
@@ -380,16 +441,17 @@ function operationalRecordText(r){
 }
 async function recordsView(area,report){
   if(!S.to){S.to=ukToday();S.from=dateMinus(S.to,30);}
-  const [records,opening,closing,equipment,operational]=await Promise.all([
+  const [records,opening,closing,equipment,operational,archivesList]=await Promise.all([
     recordsFor(area,S.from,S.to),
     api(`/areas/${encodeURIComponent(area)}/checklists/opening`),
     api(`/areas/${encodeURIComponent(area)}/checklists/closing`),
     api(`/areas/${encodeURIComponent(area)}/equipment`),
-    api(`/areas/${encodeURIComponent(area)}/operational-records?from=${encodeURIComponent(S.from)}&to=${encodeURIComponent(S.to)}`)
+    api(`/areas/${encodeURIComponent(area)}/operational-records?from=${encodeURIComponent(S.from)}&to=${encodeURIComponent(S.to)}`),
+    api('/archives')
   ]);
   const versions=[...opening,...closing], query=S.query.trim().toLowerCase();
   const selected=query?records.filter(r=>{const values=detailsOf(r,versions,equipment).filter(x=>!x[2]).flat().join(' ');return [r.activity,r.display_name,r.corrective_action,values,...(r.corrections||[]).map(x=>x.correction+' '+x.reason)].join(' ').toLowerCase().includes(query);}):records;
-  const filter=`<form id="filter-form" class="card no-print"><div class="filters"><label>From<input type="date" name="from" value="${e(S.from)}" required></label><label>To<input type="date" name="to" value="${e(S.to)}" required></label><label>Search records<input type="search" name="query" value="${e(S.query)}" placeholder="Optional text"></label><button class="btn primary" type="submit">Apply filters</button>${report?'<button class="btn" type="button" data-action="print">Print / save PDF</button>':''}</div></form>`;
+  const filter=`<form id="filter-form" class="card no-print"><div class="filters"><label>From<input type="date" name="from" value="${e(S.from)}" required></label><label>To<input type="date" name="to" value="${e(S.to)}" required></label><label>Search records<input type="search" name="query" value="${e(S.query)}" placeholder="Optional text"></label><button class="btn primary" type="submit">Apply filters</button>${report?'<button class="btn" type="button" data-action="print">Print / save PDF</button>':''}<button class="btn" type="button" data-action="generate-pdf">Generate and archive PDF</button></div></form>`;
   const folders=['Daily Diaries','Temperature Logs','Delivery Records','Service Temperature Records','Probe Calibration','Food Waste','Cleaning and Other Checks','Weekly Manager Reviews','Four-weekly Overall Reviews','Exceptions and Corrective Actions'];
   const folderLinks=folders.map(title=>`<li>${e(title)}</li>`).join('');
   const operationalTitles={delivery:'Delivery record',service_temperature:'Service temperature',food_waste:'Food waste',probe_calibration:'Probe calibration',equipment_temperature:'Equipment temperature'};
@@ -397,7 +459,9 @@ async function recordsView(area,report){
     const fields=operationalRecordText(r);
     return `<article class="record-entry sfbb-record"><h3>${e(operationalTitles[r.record_type]||r.record_type.replaceAll('_',' '))} · ${r.passed?'Satisfactory':'Exception'}</h3><dl><dt>Date and time</dt><dd>${e(ukTime(r.recorded_at))} UK</dd><dt>Employee</dt><dd>${e(r.display_name)}</dd>${fields.map(([k,v])=>`<dt>${e(k)}</dt><dd>${e(v)}</dd>`).join('')}<dt>Corrective action / follow-up</dt><dd>${e(r.corrective_action||'None required')}</dd></dl></article>`;
   }).join(''):'<p>No operational records for this period.</p>';
-  return `${heading(report?'Inspection report':'Records & Reports','SFBB-aligned digital records — not official FSA-issued forms.')}${filter}<nav class="card sfbb-folder" aria-label="Record sections"><h2>Food safety record folder</h2><ol>${folderLinks}</ol></nav><section class="card report-only"><div class="report-heading"><img src="/central-assets/eldwick-logo.webp" alt=""><div><h1>Eldwick Creamery · Food Safety Hub</h1><p>SFBB-aligned digital record · ${e(label(area))}</p></div></div><p><b>Area:</b> ${e(label(area))} · <b>Period:</b> ${e(S.from)} to ${e(S.to)} (UK)${query?` · <b>Search:</b> ${e(S.query)}`:''}</p><h2>Completed operational records</h2>${operationalHtml}<h2>Daily and existing records</h2><p class="muted">${selected.length} matching record(s). Generated ${e(ukTime(new Date().toISOString()))} UK. Synthetic development data only.</p>${selected.length?selected.map(r=>recordHtml(r,versions,equipment)).join(''):'<p>No records match this selection.</p>'}</section>`;
+  const areaArchives=archivesList.filter(item=>item.area_id===area);
+  const archiveHtml=areaArchives.length?areaArchives.map(item=>`<article class="record-entry"><strong>${e(item.document_type.replaceAll('_',' '))}</strong> · version ${e(item.version)} · ${e(ukTime(item.generated_at))}<br><small>SHA-256 ${e(item.sha256)}</small><br><button class="btn small" data-action="archive-download" data-id="${e(item.id)}">Open / download PDF</button></article>`).join(''):'<p>No archived PDFs yet.</p>';
+  return `${heading(report?'Inspection report':'Records & Reports','SFBB-aligned digital records — not official FSA-issued forms.')}${filter}<nav class="card sfbb-folder" aria-label="Record sections"><h2>Food safety record folder</h2><ol>${folderLinks}</ol></nav><section class="card"><h2>Private Inspection Folder</h2>${archiveHtml}</section><section class="card report-only"><div class="report-heading"><img src="/central-assets/eldwick-logo.webp" alt=""><div><h1>Eldwick Creamery · Food Safety Hub</h1><p>SFBB-aligned digital record · ${e(label(area))}</p></div></div><p><b>Area:</b> ${e(label(area))} · <b>Period:</b> ${e(S.from)} to ${e(S.to)} (UK)${query?` · <b>Search:</b> ${e(S.query)}`:''}</p><h2>Completed operational records</h2>${operationalHtml}<h2>Daily and existing records</h2><p class="muted">${selected.length} matching record(s). Generated ${e(ukTime(new Date().toISOString()))} UK. Synthetic development data only.</p>${selected.length?selected.map(r=>recordHtml(r,versions,equipment)).join(''):'<p>No records match this selection.</p>'}</section>`;
 }
 // Job 3C: central-only administration. All permissions remain server-enforced.
 const weekdays=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
@@ -537,6 +601,26 @@ async function selectArea(area){
 }
 async function action(button){
   const what=button.dataset.action;
+  if(what==='generate-pdf'){
+    const saved=await api(`/areas/${encodeURIComponent(S.area)}/archives/generate`,'POST',{
+      document_type:'inspection_record',
+      period_start:S.from,
+      period_end:S.to,
+    });
+    await render();
+    message(`PDF archived with SHA-256 ${saved.sha256}.`);
+    return;
+  }
+  if(what==='archive-download'){
+    const response=await fetch(`/api/archives/${encodeURIComponent(button.dataset.id)}/download`,{
+      headers:{Authorization:'Bearer '+S.token},
+      cache:'no-store',
+    });
+    if(!response.ok)throw new Error('The archived PDF could not be opened.');
+    const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');
+    link.href=url;link.download=`${button.dataset.id}.pdf`;document.body.append(link);link.click();link.remove();URL.revokeObjectURL(url);
+    return;
+  }
   if(what==='logout'){try{await api('/logout','POST');}finally{resetSession();await render();message('Signed out.');}return;}
   if(what==='select-area')return selectArea(button.dataset.area);
   if(what==='refresh')return render();
@@ -627,6 +711,26 @@ document.addEventListener('change',event=>{
   }
 });
 document.addEventListener('click',async event=>{
+  const practice=event.target.closest('[data-practice-name]');
+  if(practice){
+    S.practiceName=practice.dataset.practiceName;
+    S.practicePin='';
+    document.querySelectorAll('.practice-account').forEach(button=>button.classList.toggle('selected',button===practice));
+    $('#selected-practice-name').textContent=`${S.practiceName} · fictional demonstration identity`;
+    $('#practice-pin').textContent='••••';
+    $('#practice-sign-in').disabled=true;
+    return;
+  }
+  const pinKey=event.target.closest('[data-pin-key]');
+  if(pinKey){
+    const key=pinKey.dataset.pinKey;
+    if(key==='Clear')S.practicePin='';
+    else if(key==='Back')S.practicePin=S.practicePin.slice(0,-1);
+    else if(/^\d$/.test(key)&&S.practicePin.length<4)S.practicePin+=key;
+    $('#practice-pin').textContent=S.practicePin.padEnd(4,'•');
+    $('#practice-sign-in').disabled=!S.practiceName||S.practicePin.length!==4;
+    return;
+  }
   const nav=event.target.closest('[data-screen]');if(nav){event.preventDefault();S.editor=null;S.formVersion=null;S.screen=nav.dataset.screen;await render();return;}
   const button=event.target.closest('[data-action]');if(!button)return;
   button.disabled=true;try{await action(button);}catch(err){message(err.message,true);}finally{button.disabled=false;}
@@ -634,7 +738,15 @@ document.addEventListener('click',async event=>{
 document.addEventListener('submit',async event=>{
   const form=event.target;event.preventDefault(); const button=form.querySelector('[type="submit"]');if(button)button.disabled=true;
   try {
-    if(form.id==='incident-form'){
+    if(form.id==='practice-pin-form'){
+      if(!S.practiceName||S.practicePin.length!==4)throw new Error('Choose a fictional staff member and enter the four-digit PIN.');
+      const logged=await api('/login','POST',{email:S.practiceName,password:S.practicePin});
+      S.practicePin='';
+      form.reset();S.token=logged.token;S.user=logged.user;S.area='';
+      S.screen=S.user.areas.length===1?'today':'areas';
+      if(S.user.areas.length===1)S.area=S.user.areas[0];
+      await render();message(`Signed in as fictional ${S.user.display_name}.`);
+    }else if(form.id==='incident-form'){
       await api(`/areas/${encodeURIComponent(S.area)}/incidents`,'POST',{category:form.elements.category.value,description:form.elements.description.value,affected:form.elements.affected.value,equipment_id:form.elements.equipment_id.value||null,corrective_action:form.elements.action.value});await render();message('Incident reported.');
     }else if(form.classList.contains('incident-followup')){
       await api(`/areas/${encodeURIComponent(S.area)}/incidents/${encodeURIComponent(form.dataset.id)}/events`,'POST',{status:form.elements.status.value,note:form.elements.note.value});await render();message('Incident follow-up recorded.');
