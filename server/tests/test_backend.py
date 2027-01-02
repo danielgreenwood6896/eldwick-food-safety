@@ -93,7 +93,7 @@ def test_isolated_demo_mode_read_only_and_revocation(ctx):
             for path in ('records','equipment','tasks','incidents','diary-signoffs','checklists/opening'):
                 assert c.post(f'/api/areas/{area}/{path}',headers=headers(tokens[name]),json={}).status_code==403
         assert c.get('/api/users',headers=headers(tokens[name])).status_code==403
-        assert c.get('/api/archives/synthetic/download',headers=headers(tokens[name])).status_code==403
+        assert c.get('/api/archives/synthetic/download',headers=headers(tokens[name])).status_code==404
         assert c.post('/api/reset-password',json={}).status_code==403
     assert c.get('/api/me',headers=headers(admin)).status_code==403
     assert c.post('/api/login',json={'email':'admin@example.test','password':ctx['admin_password']}).status_code==401

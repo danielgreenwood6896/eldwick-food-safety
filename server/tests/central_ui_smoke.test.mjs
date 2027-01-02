@@ -123,6 +123,25 @@ test('mobile shell has a compact sticky header and non-clipped navigation',async
   assert.match(centralStyles,/\.practice-login\{[^}]*height:calc\(100dvh - 112px\)/);
 });
 
+test('licensing tools are Bistro-scoped with gated incident fields and archived register exports',async()=>{
+  const [script,styles]=await Promise.all([
+    readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
+    readFile(new URL('../../css/central.css',import.meta.url),'utf8')
+  ]);
+  assert.match(script,/S\.area==='bistro-foh'\?\[\['licensing','Licensing & Incidents'\]\]/);
+  assert.match(script,/S\.screen==='licensing'&&area==='bistro-foh'/);
+  assert.match(script,/id="licensing-incident-fields" hidden/);
+  assert.match(script,/event\.target\.value==='failed'\|\|event\.target\.value==='unable_to_verify'/);
+  assert.match(script,/sale\.value='refused'/);
+  assert.match(script,/data-licensing-category/);
+  assert.match(script,/id="licensing-filter-form"/);
+  assert.match(script,/licensing_age_register/);
+  assert.match(script,/Home Office section 182 statutory guidance/);
+  assert.match(script,/digital identity methods require an explicit approved policy/i);
+  assert.match(script,/S\.licensingFilters=/);
+  assert.match(styles,/\.licensing-categories\{display:flex;flex-wrap:wrap/);
+});
+
 test('completed checklist answers are readable to staff with technical details restricted to managers',async()=>{
   const [script,styles,smoke]=await Promise.all([
     readFile(new URL('../../js/central.js',import.meta.url),'utf8'),

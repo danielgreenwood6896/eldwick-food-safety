@@ -47,6 +47,13 @@
 .dictation-toolbar{display:flex;align-items:center;gap:8px;margin-top:6px}
 .dictation-status{font-size:.85rem;color:#455}
 .dictation-button.listening{background:#8b2525;color:#fff}
+.licensing-categories{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}
+.licensing-entry h3{margin:0 0 6px;font-size:16px}
+.licensing-entry p{margin:5px 0;overflow-wrap:anywhere}
+.licensing-entry details{margin-top:8px}
+.licensing-pdf-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:end}
+.licensing-pdf-form .field{margin:0}
+@media(max-width:600px){.licensing-pdf-form{grid-template-columns:1fr}.licensing-categories .btn{flex:1 1 45%;min-width:0;white-space:normal}}
 @media(max-width:600px){.dictation-toolbar{align-items:flex-start;flex-direction:column}}
 @media print{
   body.deli-diary header,body.deli-diary #nav,body.deli-diary .prototype,body.deli-diary #message,body.deli-diary noscript{display:none!important}

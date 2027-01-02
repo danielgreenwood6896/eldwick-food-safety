@@ -23,6 +23,8 @@ DEMO_GET_ENDPOINTS = {
     'operations.operational_records', 'operations.list_records',
     'schedules.today_tasks', 'schedules.area_schedule',
     'incidents.register', 'archives.list_archives',
+    'archives.archive_metadata', 'archives.archive_download',
+    'licensing.configuration', 'licensing.register',
     'accountability.weekly_reviews', 'accountability.four_weekly_reviews',
     'creamery_batches.get_batch_configuration', 'creamery_batches.list_batches',
     'creamery_batches.get_batch',
@@ -130,6 +132,8 @@ def create_app(config=None):
     upgrade3g(conn)
     from .migration3h import upgrade as upgrade3h
     upgrade3h(conn)
+    from .migration3i import upgrade as upgrade3i
+    upgrade3i(conn)
     conn.executemany('INSERT OR IGNORE INTO areas(id,name) VALUES(?,?)',AREAS)
     conn.commit(); conn.close()
     app.config['DUMMY_HASH']=PH.hash(token())
@@ -168,6 +172,7 @@ def create_app(config=None):
     from .accountability import accountability
     from .archives import archives
     from .creamery_batches import creamery_batches
+    from .licensing import licensing
     app.register_blueprint(central)
     app.register_blueprint(identity,url_prefix='/api')
     app.register_blueprint(operations,url_prefix='/api')
@@ -177,4 +182,5 @@ def create_app(config=None):
     app.register_blueprint(accountability,url_prefix='/api')
     app.register_blueprint(archives,url_prefix='/api')
     app.register_blueprint(creamery_batches,url_prefix='/api')
+    app.register_blueprint(licensing,url_prefix='/api')
     return app

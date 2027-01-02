@@ -221,6 +221,33 @@ record. Equipment monitoring readings remain their own configured records.
 Staff-side screens do not expose administration; backend role and area guards
 remain authoritative.
 
+## V2-G Bistro FOH licensing records
+
+The Bistro Front of House **Licensing & Incidents** screen is separate from
+routine opening and closing forms. It records Challenge 25 outcomes and sale
+refusals, alcohol-related incidents, management follow-up, and date-filtered
+PDF registers in the existing private inspection archive. Failed or unverified
+age checks cannot be saved as completed sales. Records, configuration versions,
+corrections and follow-up notes are append-only and attributed to authenticated
+users. No customer names, photographs or unnecessary personal details are
+requested.
+
+Actual premises conditions, accepted identification, escalation rules, training
+and retention values must be entered by an authorised manager from approved
+business documents. Empty configuration is not treated as an approved policy;
+zero review/retention days means not configured. Configured retention is
+informational only and does not cause automated record deletion. Digital ID
+methods require an explicit policy entry; a phone screen alone is not accepted
+as verification. The reference is the Home Office [Revised guidance issued
+under section 182 of the Licensing Act 2003](https://www.gov.uk/government/publications/revised-guidance-issued-under-section-182-of-the-licensing-act-2003).
+It does not replace the premises licence or legal advice.
+
+Newly created isolated fictional demos contain separate temporary Marlon and
+Louisa read-only identities and synthetic licensing samples. This repository
+does not provide an externally hosted HTTPS demo; loopback/Codespace access is
+not a substitute for an approved private hosting provider and external
+verification. Do not put real records or credentials in the demo.
+
 Bistro Front of House opening and closing checklists are area-scoped, versioned
 controls. Publishing their revised questions preserves earlier checklist
 versions and completed records. The Deli temperature selector may start with

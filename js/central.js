@@ -2,7 +2,7 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const names = {'bistro-foh':'Bistro Front of House','bistro-boh':'Bistro Back of House','deli':'The Deli','creamery':'Eldwick Creamery'};
-const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,from:'',to:'',query:'',diaryEquipment:[],diaryRecords:[],diaryTemperatureSlots:[],diaryLastTemperatures:{},weeklyPeriodStart:'',fourWeeklyPeriodStart:'',practiceName:'',practicePin:''};
+const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,from:'',to:'',query:'',licensingFilters:{from:'',to:'',q:'',type:''},diaryEquipment:[],diaryRecords:[],diaryTemperatureSlots:[],diaryLastTemperatures:{},weeklyPeriodStart:'',fourWeeklyPeriodStart:'',practiceName:'',practicePin:''};
 const label = id => names[id] || id;
 const isManager = () => S.user && ['admin','manager'].includes(S.user.role);
 const canWrite = () => S.user && ['admin','manager','staff'].includes(S.user.role);
@@ -13,7 +13,7 @@ function ukToday() { return new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Lo
 function dateMinus(day,n) { const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-n);return d.toISOString().slice(0,10); }
 function ukTime(iso) { if(!iso)return '—'; const d=new Date(iso);return Number.isNaN(d.getTime())?String(iso):new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',dateStyle:'medium',timeStyle:'short'}).format(d); }
 function due(q) { const now=new Date(), wk=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'long'}).format(now), day=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'numeric'}).format(now)); return q.active && (q.recurrence==='daily'||(q.recurrence==='weekly'&&wk==='Monday')||(q.recurrence==='monthly'&&day===1)); }
-function resetSession() { S.token=null; S.user=null; S.area=''; S.editor=null; S.from=''; S.to=''; S.query=''; S.userEdit=null; S.equipmentEdit=null; S.taskEdit=null; S.resetSecret=null; S.completeTaskId=null; S.dailyDay=null; S.dailyArea=null; S.notificationRules=null; S.practiceName=''; S.practicePin=''; S.screen='areas'; S.generation++; }
+function resetSession() { S.token=null; S.user=null; S.area=''; S.editor=null; S.from=''; S.to=''; S.query=''; S.licensingFilters={from:'',to:'',q:'',type:''}; S.userEdit=null; S.equipmentEdit=null; S.taskEdit=null; S.resetSecret=null; S.completeTaskId=null; S.dailyDay=null; S.dailyArea=null; S.notificationRules=null; S.practiceName=''; S.practicePin=''; S.screen='areas'; S.generation++; }
 async function api(path, method='GET', payload) {
   const opts={method,cache:'no-store',headers:{Accept:'application/json'}};
   if(S.token) opts.headers.Authorization='Bearer '+S.token;
@@ -27,7 +27,7 @@ async function api(path, method='GET', payload) {
 function chrome() {
   if(!S.user){$('#account').innerHTML='';$('#nav').hidden=true;$('#nav').innerHTML='';return;}
   $('#account').innerHTML=`<div><b>${e(S.user.display_name)}</b><small> · ${e(S.user.role.toUpperCase())}</small></div><label>Area<select id="area-select" aria-label="Operational area"><option value="">Select an area</option>${S.user.areas.map(a=>`<option value="${e(a)}" ${a===S.area?'selected':''}>${e(label(a))}</option>`).join('')}</select></label><button class="btn small" data-action="logout">Log out</button>`;
-  const links=[['today',"Today's Diary"],...(canWrite()?[['record','New record']]:[['checklists','Checklists']]),['records','Records & Reports'],...(S.user.demo_read_only?[['weekly-reviews','Weekly review']]:[]),...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer||S.user.demo_read_only?[['four-weekly-reviews','Four-week review']]:[])];
+  const links=[['today',"Today's Diary"],...(canWrite()?[['record','New record']]:[['checklists','Checklists']]),['records','Records & Reports'],...(S.area==='bistro-foh'?[['licensing','Licensing & Incidents']]:[]),...(S.user.demo_read_only?[['weekly-reviews','Weekly review']]:[]),...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer||S.user.demo_read_only?[['four-weekly-reviews','Four-week review']]:[])];
   $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${(S.screen===id||id==='records'&&S.screen==='report')?'on':''}">${name}</a>`).join('');
 }
 function loginView() {
@@ -642,6 +642,7 @@ async function render(){
     if(S.screen==='today') html=await todayView(area);
     else if(S.screen==='admin'&&isManager()) html=administrationView();
     else if(S.screen==='weekly-reviews'&&(isManager()||S.user.demo_read_only)) html=await weeklyReviewView(area);
+    else if(S.screen==='licensing'&&area==='bistro-foh') html=await licensingView();
     else if(S.screen==='overall-officers'&&S.user.role==='admin') html=await overallOfficersView();
     else if(S.screen==='checklists') html=await checklistView(area);
     else if(S.screen==='record') html=await recordView(area);
@@ -658,7 +659,7 @@ async function render(){
     else if(S.screen==='task-complete'&&canWrite()) html=await taskCompletionView(area);
     else if(S.screen==='records'||S.screen==='report') html=await recordsView(area,true);
     else html=areasView();
-    if(gen===S.generation && area===S.area && S.user){$('#view').innerHTML=html;addDictationControls();}
+    if(gen===S.generation && area===S.area && S.user){$('#view').innerHTML=html;if(S.screen==='licensing')document.querySelectorAll('#licensing-config-form input[type="number"]').forEach(input=>{input.min='0';const label=input.closest('label')?.querySelector('span');if(label&&!label.textContent.includes('0 = not configured'))label.textContent+=' (0 = not configured)';});addDictationControls();}
   }catch(err){if(gen===S.generation && S.user) $('#view').innerHTML=`<section class="card"><h1>Unable to load</h1><p class="bad-t">${e(err.message)}</p><button class="btn" data-action="refresh">Try again</button></section>`;message(err.message,true);}
 }
 function questionSummary(q){return `<li>${e(q.text)} ${q.active?'':'<strong>(inactive)</strong>'} · ${e(q.recurrence)}${q.mandatory?' · mandatory':''}${q.temperature?' · temperature':''}${q.temperature_period?` · linked ${e(q.temperature_period)} BOH readings`:''}${q.safety_critical?' · safety-critical':''}${q.note?' · note required':''}${q.photo?' · photo required':''}${q.instructions?`<br><small>${e(q.instructions)}</small>`:''}${q.temperature||q.min!=null||q.max!=null?`<br><small>Limits: ${q.min==null?'—':e(q.min)} to ${q.max==null?'—':e(q.max)} °C</small>`:''}</li>`;}
@@ -1035,6 +1036,34 @@ async function overallOfficersView(){
     <section class="card"><h2>Authorize an existing account</h2><form id="overall-officers-form"><label class="field"><span>Officer</span><select name="officer_name" required>${opt('','Choose officer','')}${['Daniel','Laura'].map(name=>opt(name,name,'')).join('')}</select></label><label class="field"><span>Existing account</span><select name="user_id" required>${opt('','Choose account','')}${eligible.map(user=>opt(user.id,`${user.display_name} · ${user.email} · ${user.role}`,'' )).join('')}</select></label><p>Do not use a shared account. Only select the named officer’s individually attributable account.</p><button class="btn primary" type="submit">Authorize account</button></form></section>
     <section class="card"><h2>Current authorizations</h2>${officers.length?officers.map(officer=>`<article class="record-entry"><strong>${e(officer.officer_name)}</strong> · ${e(officer.display_name)} · ${e(officer.email)}<p>Authorized ${e(ukTime(officer.authorized_at))}</p><button class="btn small" data-action="overall-officer-revoke" data-name="${e(officer.officer_name)}">Revoke authorization</button></article>`).join(''):'<p>No Daniel or Laura account is currently authorized.</p>'}</section>`;
 }
+async function licensingView(){
+  const params=new URLSearchParams();
+  const {from:start,to:end,q:search,type:kind}=S.licensingFilters;
+  if(start)params.set('from',start);
+  if(end)params.set('to',end);
+  if(search)params.set('q',search);
+  if(kind)params.set('type',kind);
+  const [config,items,archives]=await Promise.all([
+    api('/areas/bistro-foh/licensing/configuration'),
+    api(`/areas/bistro-foh/licensing/records${params.size?'?'+params:''}`),
+    api('/archives'),
+  ]);
+  const accepted=config.accepted_id_methods.map(value=>opt(value,value,'')).join('');
+  const ageItems=items.filter(item=>item.record_type==='age_verification');
+  const incidentItems=items.filter(item=>item.record_type==='licensing_incident');
+  const outstanding=items.filter(item=>item.record_type==='licensing_incident'&&item.payload.follow_up_status==='outstanding');
+  const eventHistory=item=>item.events.length?`<details><summary>Correction and follow-up history (${item.events.length})</summary><ul>${item.events.map(event=>`<li>${e(event.event_type.replaceAll('_',' '))} · ${e(event.status||'')} · ${e(event.note)} · ${e(event.actor_name)} · ${e(ukTime(event.created_at))}</li>`).join('')}</ul></details>`:'<p class="muted">No corrections or follow-up events.</p>';
+  const managerEvent=item=>isManager()?`<details><summary>Add correction note or follow-up</summary><form class="licensing-event-form" data-id="${e(item.id)}"><label class="field"><span>Event</span><select name="event_type"><option value="follow_up">Follow-up</option><option value="correction">Correction note</option></select></label><label class="field"><span>Status</span><select name="status"><option value="">Not applicable</option><option value="outstanding">Outstanding</option><option value="completed">Completed</option></select></label><label class="field"><span>Note</span><textarea name="note" maxlength="2000" required></textarea></label><button class="btn primary" type="submit">Append history</button></form></details>`:'';
+  const ageHtml=ageItems.map(item=>`<article class="record-entry licensing-entry"><h3>${e(item.payload.sale_outcome==='refused'?'Sale refused':'Sale completed')} · Challenge 25 ${e(item.payload.challenge_outcome.replaceAll('_',' '))}</h3><p>${e(ukTime(item.occurred_at))} · ${e(item.employee_name)}</p><p>ID checked: ${item.payload.id_checked?'Yes':'No'} · Method: ${e(item.payload.verification_method||'Not recorded')}</p>${item.payload.refusal_reason?`<p>Reason: ${e(item.payload.refusal_reason)}</p>`:''}${item.payload.notes?`<p>${e(item.payload.notes)}</p>`:''}${eventHistory(item)}${managerEvent(item)}</article>`).join('');
+  const incidentHtml=incidentItems.map(item=>`<article class="record-entry licensing-entry"><h3>${e(item.payload.category)} · ${e(item.payload.follow_up_status==='outstanding'?'Action outstanding':'Follow-up complete')}</h3><p>${e(ukTime(item.occurred_at))} · ${e(item.employee_name)} · Management notified: ${item.payload.management_notified?'Yes':'No'}</p><p>${e(item.payload.description)}</p><p>Action taken: ${e(item.payload.action_taken)}</p><p>Follow-up: ${e(item.payload.follow_up)}</p>${item.payload.notes?`<p>Notes: ${e(item.payload.notes)}</p>`:''}${eventHistory(item)}${managerEvent(item)}</article>`).join('');
+  const archiveItems=archives.filter(item=>item.area_id==='bistro-foh'&&item.document_type.startsWith('licensing_'));
+  return `${heading('Licensing & Incidents','Bistro Front of House only. Record no customer names, photographs or unnecessary personal details.')}
+    <section class="card"><h2>Policy configuration</h2><p>Enter the actual premises licence and approved policy. No conditions are prefilled. Reference: <a href="${e(config.statutory_guidance)}" target="_blank" rel="noreferrer">Home Office section 182 statutory guidance</a>.</p><p class="muted">Digital identity methods require an explicit approved policy and suitable provider verification; a phone screen alone is not sufficient.</p>${isManager()?`<details><summary>Configure licensing policy · version ${e(config.version)}</summary><form id="licensing-config-form"><label class="field"><span>Actual premises licence conditions</span><textarea name="premises_licence_conditions" maxlength="5000">${e(config.premises_licence_conditions)}</textarea></label><label class="field"><span>Challenge 25 policy</span><textarea name="challenge25_policy" maxlength="5000">${e(config.challenge25_policy)}</textarea></label><label class="field"><span>Accepted identification methods (one per line)</span><textarea name="accepted_id_methods" maxlength="1500">${e(config.accepted_id_methods.join('\n'))}</textarea></label><label class="field"><span>Incident categories (one per line)</span><textarea name="incident_categories" maxlength="2000" required>${e(config.incident_categories.join('\n'))}</textarea></label><label class="field"><span>Escalation rules</span><textarea name="escalation_rules" maxlength="5000">${e(config.escalation_rules)}</textarea></label><label class="field"><span>Training requirements</span><textarea name="training_requirements" maxlength="5000">${e(config.training_requirements)}</textarea></label><div class="grid2"><label class="field"><span>Training review days (0 = not configured)</span><input name="training_review_days" type="number" min="0" max="3650" value="${e(config.training_review_days)}" required></label><label class="field"><span>Retention days (0 = not configured)</span><input name="retention_days" type="number" min="0" max="36500" value="${e(config.retention_days)}" required></label></div><label class="field"><span>Approved digital ID policy/provider requirements, if applicable</span><textarea name="digital_id_policy" maxlength="5000">${e(config.digital_id_policy)}</textarea></label><button class="btn primary" type="submit">Save configuration version</button></form></details>`:`<p>Policy version ${e(config.version)} · ${config.configured?'configured':'awaiting authorised configuration'}</p><p>${e(config.premises_licence_conditions||'Actual licence conditions have not been entered.')}</p>`}</section>
+    ${canWrite()?`<section class="card"><h2>Challenge 25 and refusal register</h2><form id="licensing-age-form"><div class="grid2"><label class="field"><span>Challenge 25 check</span><select name="challenge_outcome" required><option value="">Choose outcome</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="unable_to_verify">Unable to verify</option></select></label><label class="field"><span>Identification checked</span><select name="id_checked" required><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option></select></label><label class="field"><span>Verification method</span><select name="verification_method"><option value="">Not recorded</option>${accepted}</select></label><label class="field"><span>Sale outcome</span><select name="sale_outcome" required><option value="">Choose outcome</option><option value="completed">Sale completed</option><option value="refused">Sale refused</option></select></label></div><label class="field"><span>Reason for refusal (required if refused)</span><input name="refusal_reason" maxlength="1000"></label><label class="field"><span>Optional notes</span><textarea name="notes" maxlength="2000"></textarea></label><button class="btn primary" type="submit">Save age-check record</button></form></section>
+    <section class="card"><h2>Alcohol-related incident</h2><p>Choose a category to open the report fields.</p><div class="licensing-categories">${config.incident_categories.map(category=>`<button class="btn" type="button" data-licensing-category="${e(category)}">${e(category)}</button>`).join('')}</div><form id="licensing-incident-form"><label class="field"><span>Incident category</span><select name="category" required><option value="">Choose category</option>${config.incident_categories.map(category=>opt(category,category,'')).join('')}</select></label><div id="licensing-incident-fields" hidden><label class="field"><span>Description</span><textarea name="description" maxlength="3000" required></textarea></label><label class="field"><span>Action taken</span><textarea name="action_taken" maxlength="2000" required></textarea></label><label class="checkline"><input name="management_notified" type="checkbox">Management notified</label><label class="field"><span>Follow-up</span><textarea name="follow_up" maxlength="2000" required></textarea></label><label class="field"><span>Follow-up status</span><select name="follow_up_status"><option value="outstanding">Outstanding</option><option value="completed">Completed</option></select></label><label class="field"><span>Optional notes</span><textarea name="notes" maxlength="2000"></textarea></label><button class="btn primary" type="submit">Save incident report</button></div></form></section>`:''}
+    <section class="card"><h2>Licensing registers</h2><form id="licensing-filter-form" class="filters"><label>From<input name="from" id="licensing-from" type="date" value="${e(start)}"></label><label>To<input name="to" id="licensing-to" type="date" value="${e(end)}"></label><label>Register<select name="type" id="licensing-type"><option value="">All</option><option value="age_verification" ${kind==='age_verification'?'selected':''}>Age checks and refusals</option><option value="licensing_incident" ${kind==='licensing_incident'?'selected':''}>Licensing incidents</option></select></label><label>Search<input name="q" id="licensing-search" type="search" value="${e(search)}"></label><button class="btn" type="submit">Search</button></form><h3>Age verification and refusals</h3>${ageHtml||'<p class="muted">No matching age-check records.</p>'}<h3>Alcohol-related incidents</h3>${incidentHtml||'<p class="muted">No matching licensing incidents.</p>'}<h3>Outstanding management actions</h3>${outstanding.map(item=>`<p>${e(item.payload.category)} · ${e(item.employee_name)} · ${e(item.payload.follow_up)}</p>`).join('')||'<p class="muted">No outstanding actions.</p>'}</section>
+    <section class="card"><h2>Inspection Folder · licensing PDFs</h2><form class="licensing-pdf-form"><label class="field"><span>From</span><input name="from" type="date" required value="${e(start||ukToday())}"></label><label class="field"><span>To</span><input name="to" type="date" required value="${e(end||ukToday())}"></label><label class="field"><span>PDF register</span><select name="document_type"><option value="licensing_age_register">Age checks and refusals</option><option value="licensing_incident_register">Alcohol-related incidents</option></select></label><button class="btn primary" type="submit">Archive PDF</button></form>${archiveItems.map(item=>`<article class="record-entry"><strong>${e(item.title)}</strong> · v${e(item.version)} · ${e(ukTime(item.generated_at))}<p>SHA-256 ${e(item.sha256)}</p><button class="btn small" data-action="archive-download" data-id="${e(item.id)}">Open archived PDF</button></article>`).join('')||'<p class="muted">No licensing PDFs archived yet.</p>'}</section>`;
+}
 async function incidentView(area){
  const [incidents,equipment]=await Promise.all([api(`/areas/${encodeURIComponent(area)}/incidents`),api(`/areas/${encodeURIComponent(area)}/equipment`)]);
  const items=incidents.map(i=>`<article class="record-entry"><h3>${e(i.category)} · ${e(i.status)}</h3><p>${e(i.description)}</p><p>Reported by ${e(i.reporter_name)} · ${e(ukTime(i.reported_at))} UK</p><p>Affected: ${e(i.affected||'Not specified')} · Action: ${e(i.corrective_action||'None recorded')}</p><details><summary>Follow-up history</summary><ul>${i.history.map(x=>`<li>${e(x.status)} · ${e(x.note)} · ${e(x.actor_name)} · ${e(ukTime(x.created_at))}</li>`).join('')}</ul></details>${isManager()&&i.status!=='CLOSED'?`<form class="incident-followup" data-id="${e(i.id)}"><label class="field"><span>Status</span><select name="status">${['OPEN','UNDER INVESTIGATION','AWAITING ACTION','RESOLVED','CLOSED'].map(x=>opt(x,x,i.status)).join('')}</select></label><label class="field"><span>Follow-up / reason (required)</span><textarea name="note" maxlength="2000" required></textarea></label><button class="btn primary" type="submit">Save follow-up</button></form>`:''}</article>`).join('');
@@ -1185,6 +1214,28 @@ document.addEventListener('change',event=>{
   if(inlineRow&&(event.target.matches('[data-inline-confirm],[data-inline-report]')||event.target.matches('[data-temperature-input]')))updateInlineTemperatureState(inlineRow);
   if(event.target.matches('[name=report_problem]'))setExceptionVisibility(event.target.form,event.target.checked);
   if(event.target.matches('[name=confirm_current_reading]'))updateTemperatureFormState(event.target.form);
+  if(event.target.matches('#licensing-incident-form [name=category]'))$('#licensing-incident-fields').hidden=!event.target.value;
+  if(event.target.matches('#licensing-age-form [name=challenge_outcome]')){
+    const sale=event.target.form.elements.sale_outcome;
+    if(event.target.value==='failed'||event.target.value==='unable_to_verify'){
+      sale.value='refused';
+      event.target.form.elements.refusal_reason.required=true;
+    }
+    sale.querySelector('[value="completed"]').disabled=event.target.value==='failed'||event.target.value==='unable_to_verify';
+  }
+  if(event.target.matches('#licensing-age-form [name=sale_outcome]'))event.target.form.elements.refusal_reason.required=event.target.value==='refused';
+  if(event.target.matches('#licensing-age-form [name=id_checked]')){
+    event.target.form.elements.verification_method.required=event.target.value==='yes';
+    if(event.target.value==='no'){
+      const sale=event.target.form.elements.sale_outcome;
+      sale.value='refused';
+      sale.querySelector('[value="completed"]').disabled=true;
+      event.target.form.elements.refusal_reason.required=true;
+    }else{
+      const sale=event.target.form.elements.sale_outcome;
+      sale.querySelector('[value="completed"]').disabled=sale.value==='refused'&&event.target.form.elements.challenge_outcome.value==='failed';
+    }
+  }
   updateDiaryExceptionFields(event.target);
   if(event.target.id==='area-select'){
     if(!event.target.value){S.area='';S.editor=null;S.screen='areas';render();}
@@ -1224,6 +1275,14 @@ for(const name of ['pointerup','pointercancel'])document.addEventListener(name,e
   }
 });
 document.addEventListener('click',async event=>{
+  const licensingCategory=event.target.closest('[data-licensing-category]');
+  if(licensingCategory){
+    const form=$('#licensing-incident-form');
+    form.elements.category.value=licensingCategory.dataset.licensingCategory;
+    $('#licensing-incident-fields').hidden=false;
+    form.elements.description.focus();
+    return;
+  }
   const practice=event.target.closest('[data-practice-name]');
   if(practice){
     S.practiceName=practice.dataset.practiceName;
@@ -1284,6 +1343,44 @@ document.addEventListener('submit',async event=>{
   try {
     if(form.id==='practice-pin-form'){
       await submitPracticeLogin();
+    }else if(form.id==='licensing-config-form'){
+      const lines=name=>form.elements[name].value.split('\n').map(value=>value.trim()).filter(Boolean);
+      await api('/areas/bistro-foh/licensing/configuration','POST',{
+        premises_licence_conditions:form.elements.premises_licence_conditions.value,
+        challenge25_policy:form.elements.challenge25_policy.value,
+        accepted_id_methods:lines('accepted_id_methods'),incident_categories:lines('incident_categories'),
+        escalation_rules:form.elements.escalation_rules.value,training_requirements:form.elements.training_requirements.value,
+        training_review_days:Number(form.elements.training_review_days.value||0),retention_days:Number(form.elements.retention_days.value||0),
+        digital_id_policy:form.elements.digital_id_policy.value,
+      });
+      await render();message('Licensing policy version saved.');
+    }else if(form.id==='licensing-age-form'){
+      await api('/areas/bistro-foh/licensing/records','POST',{
+        record_type:'age_verification',challenge_outcome:form.elements.challenge_outcome.value,
+        id_checked:form.elements.id_checked.value==='yes',verification_method:form.elements.verification_method.value||null,
+        sale_outcome:form.elements.sale_outcome.value,refusal_reason:form.elements.refusal_reason.value,notes:form.elements.notes.value,
+      });
+      await render();message('Age-check record saved.');
+    }else if(form.id==='licensing-incident-form'){
+      await api('/areas/bistro-foh/licensing/records','POST',{
+        record_type:'licensing_incident',category:form.elements.category.value,description:form.elements.description.value,
+        action_taken:form.elements.action_taken.value,management_notified:form.elements.management_notified.checked,
+        follow_up:form.elements.follow_up.value,follow_up_status:form.elements.follow_up_status.value,notes:form.elements.notes.value,
+      });
+      await render();message('Licensing incident saved.');
+    }else if(form.classList.contains('licensing-event-form')){
+      await api(`/areas/bistro-foh/licensing/records/${encodeURIComponent(form.dataset.id)}/events`,'POST',{
+        event_type:form.elements.event_type.value,status:form.elements.status.value,note:form.elements.note.value,
+      });
+      await render();message('History event appended.');
+    }else if(form.classList.contains('licensing-pdf-form')){
+      const saved=await api('/areas/bistro-foh/archives/generate','POST',{
+        document_type:form.elements.document_type.value,period_start:form.elements.from.value,period_end:form.elements.to.value,
+      });
+      await render();message(`Licensing PDF archived with SHA-256 ${saved.sha256}.`);
+    }else if(form.id==='licensing-filter-form'){
+      S.licensingFilters={from:form.elements.from.value,to:form.elements.to.value,q:form.elements.q.value.trim(),type:form.elements.type.value};
+      await render();
     }else if(form.id==='incident-form'){
       await api(`/areas/${encodeURIComponent(S.area)}/incidents`,'POST',{category:form.elements.category.value,description:form.elements.description.value,affected:form.elements.affected.value,equipment_id:form.elements.equipment_id.value||null,corrective_action:form.elements.action.value});await render();message('Incident reported.');
     }else if(form.classList.contains('incident-followup')){

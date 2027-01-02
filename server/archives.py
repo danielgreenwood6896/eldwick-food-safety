@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from textwrap import wrap
+from datetime import date
 
 from flask import Blueprint, g, jsonify, request, send_file
 
@@ -58,24 +60,52 @@ def record_pdf_line(row, conn=None):
     )
 
 
+def licensing_pdf_line(row):
+    payload = json.loads(row['payload'])
+    if row['record_type'] == 'age_verification':
+        detail = (
+            f"Challenge 25 {payload['challenge_outcome']} | ID checked {payload['id_checked']}"
+            f" | method {payload.get('verification_method') or 'not recorded'}"
+            f" | sale {payload['sale_outcome']} | refusal {payload.get('refusal_reason') or 'none'}"
+        )
+    else:
+        detail = (
+            f"{payload['category']} | {payload['description']} | action {payload['action_taken']}"
+            f" | management notified {payload['management_notified']}"
+            f" | follow-up {payload['follow_up']} ({payload['follow_up_status']})"
+        )
+    lines = [f"{row['occurred_at']} | {row['employee_name']} | {row['record_type']} | {detail}"]
+    lines.extend(
+        f"{event['created_at']} | {event['actor_name']} | {event['event_type']} {event['status']} | {event['note']}"
+        for event in row['events']
+    )
+    return ' | '.join(lines)
+
+
 def make_pdf(title, body_lines):
-    lines = ["SFBB-aligned digital document - not an official FSA-issued document", title]
-    lines.extend(str(line) for line in body_lines)
-    lines = [line[:180] for line in lines]
-    stream = "BT\n/F1 10 Tf\n50 790 Td\n"
-    for index, line in enumerate(lines):
-        if index:
-            stream += "0 -14 Td\n"
-        stream += f"({pdf_escape(line)}) Tj\n"
-    stream += "ET\n"
-    encoded = stream.encode("latin-1", "replace")
+    source_lines = ["SFBB-aligned digital document - not an official FSA-issued document", title]
+    source_lines.extend(str(line) for line in body_lines)
+    lines = [part for line in source_lines for part in (wrap(line, 92, break_long_words=True, break_on_hyphens=False) or [""])]
+    page_lines = [lines[index:index+50] for index in range(0, len(lines), 50)] or [[]]
     objects = [
         "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
-        "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-        f"5 0 obj\n<< /Length {len(encoded)} >>\nstream\n".encode("latin-1") + encoded + b"\nendstream\nendobj\n",
+        f"2 0 obj\n<< /Type /Pages /Kids [{' '.join(f'{4+2*index} 0 R' for index in range(len(page_lines)))}] /Count {len(page_lines)} >>\nendobj\n",
+        "3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
     ]
+    for index, page in enumerate(page_lines):
+        page_id = 4+2*index
+        content_id = page_id+1
+        stream = "BT\n/F1 10 Tf\n50 790 Td\n"
+        for line_index, line in enumerate(page):
+            if line_index:
+                stream += "0 -14 Td\n"
+            stream += f"({pdf_escape(line)}) Tj\n"
+        stream += "ET\n"
+        encoded = stream.encode("latin-1", "replace")
+        objects.extend([
+            f"{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n",
+            f"{content_id} 0 obj\n<< /Length {len(encoded)} >>\nstream\n".encode("latin-1") + encoded + b"\nendstream\nendobj\n",
+        ])
     pdf = bytearray(b"%PDF-1.4\n")
     offsets = [0]
     for obj in objects:
@@ -123,6 +153,9 @@ def generate_archive(area):
     document_type = data.get("document_type") or data.get("record_type") or "daily_diary"
     if not isinstance(document_type, str) or len(document_type) > 100:
         return fail("Invalid document type")
+    licensing_document = document_type in ("licensing_age_register", "licensing_incident_register")
+    if licensing_document and area != "bistro-foh":
+        return fail("Licensing archives are available only for Bistro Front of House", 404)
     period_start = data.get("period_start") or data.get("from")
     period_end = data.get("period_end") or data.get("to")
     source_record_id = data.get("source_record_id")
@@ -139,7 +172,27 @@ def generate_archive(area):
         f"Source record: {source_record_id or 'area records'}",
         f"Source version: {source_version or 'current'}",
     ]
-    if period_start or period_end:
+    if licensing_document:
+        try:
+            valid_period = (isinstance(period_start, str) and isinstance(period_end, str)
+                            and date.fromisoformat(period_start) <= date.fromisoformat(period_end))
+        except ValueError:
+            valid_period = False
+        if not valid_period:
+            return fail("A valid date range is required")
+        record_type = "age_verification" if document_type == "licensing_age_register" else "licensing_incident"
+        rows = conn.execute(
+            "SELECT * FROM licensing_records WHERE area_id=? AND record_type=? AND occurred_at>=? AND occurred_at<=? ORDER BY occurred_at,id",
+            ("bistro-foh", record_type, period_start+"T00:00:00.000Z", period_end+"T23:59:59.999Z"),
+        ).fetchall()
+        lines.append("Licensing register entries:")
+        for row in rows:
+            events = conn.execute(
+                "SELECT actor_name,event_type,status,note,created_at FROM licensing_record_events WHERE record_id=? ORDER BY created_at,id",
+                (row["id"],),
+            ).fetchall()
+            lines.append(licensing_pdf_line({**dict(row), "events": [dict(event) for event in events]}))
+    elif period_start or period_end:
         from_value = period_start or period_end
         to_value = period_end or period_start
         rows = conn.execute(

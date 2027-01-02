@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .core import AREAS, bootstrap, create_app
 
@@ -133,6 +134,36 @@ def create_demo(directory):
                     'activity': kind, 'checklist_version_id': version['id'], 'data': data,
                     'submission_id': f'fictional-{area}-{kind}',
                 })
+        _request(client, 'POST', '/api/areas/bistro-foh/licensing/configuration', token=operator, expected=201, data={
+            'premises_licence_conditions': 'Fictional demonstration only. No actual premises licence conditions are represented.',
+            'challenge25_policy': 'Fictional sample policy for demonstration records only.',
+            'accepted_id_methods': ['Fictional sample photo identification'],
+            'incident_categories': [
+                'Antisocial or disruptive behaviour', 'Intoxication or refusal of service',
+                'Aggressive behaviour', 'Suspected underage purchase',
+                'Police or emergency-service involvement', 'Other licensing incident',
+            ],
+            'escalation_rules': 'Fictional demonstration guidance only.',
+            'training_requirements': 'Fictional demonstration requirement only.',
+            'training_review_days': 365, 'retention_days': 30,
+            'digital_id_policy': '',
+        })
+        _request(client, 'POST', '/api/areas/bistro-foh/licensing/records', token=operator, expected=201, data={
+            'record_type': 'age_verification', 'challenge_outcome': 'failed', 'id_checked': True,
+            'verification_method': 'Fictional sample photo identification', 'sale_outcome': 'refused',
+            'refusal_reason': 'Fictional demonstration: age could not be verified.', 'notes': 'Synthetic entry only.',
+        })
+        _request(client, 'POST', '/api/areas/bistro-foh/licensing/records', token=operator, expected=201, data={
+            'record_type': 'licensing_incident', 'category': 'Antisocial or disruptive behaviour',
+            'description': 'Fictional demonstration incident.', 'action_taken': 'Fictional staff response.',
+            'management_notified': True, 'follow_up': 'Fictional manager review.',
+            'follow_up_status': 'outstanding', 'notes': 'Synthetic entry only.',
+        })
+        today = datetime.now(timezone.utc).astimezone(ZoneInfo('Europe/London')).date().isoformat()
+        for document_type in ('licensing_age_register', 'licensing_incident_register'):
+            _request(client, 'POST', '/api/areas/bistro-foh/archives/generate', token=operator, expected=201, data={
+                'document_type': document_type, 'period_start': today, 'period_end': today,
+            })
         with sqlite3.connect(path) as conn:
             if conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise RuntimeError('Fictional demo database failed its integrity check')

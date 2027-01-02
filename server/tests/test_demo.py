@@ -55,6 +55,16 @@ def test_fictional_demo_is_isolated_read_only_and_revocable(tmp_path):
         assert client.get('/api/areas/creamery/batches', headers=headers(token)).status_code == 200
         assert client.get('/api/areas/creamery/batch-configuration', headers=headers(token)).status_code == 200
         assert client.get('/api/archives', headers=headers(token)).status_code == 200
+        licensing_config = client.get('/api/areas/bistro-foh/licensing/configuration', headers=headers(token))
+        assert licensing_config.status_code == 200
+        assert 'Fictional demonstration only' in licensing_config.json['premises_licence_conditions']
+        licensing_records = client.get('/api/areas/bistro-foh/licensing/records', headers=headers(token))
+        assert licensing_records.status_code == 200
+        assert {record['record_type'] for record in licensing_records.json} == {'age_verification', 'licensing_incident'}
+        assert client.get('/api/areas/deli/licensing/records', headers=headers(token)).status_code == 404
+        assert client.post('/api/areas/bistro-foh/licensing/records', headers=headers(token), json={}).status_code == 403
+        assert client.post('/api/areas/bistro-foh/licensing/configuration', headers=headers(token), json={}).status_code == 403
+        assert client.post('/api/areas/bistro-foh/archives/generate', headers=headers(token), json={}).status_code == 403
         units = client.get('/api/areas/bistro-boh/temperature-slots', headers=headers(token)).json
         assert [(unit['equipment_name'], unit['max_c']) for unit in units] == [
             ('Meat Fridge', 5), ('Veg Fridge', 5), ('Cheese Fridge', 5),
@@ -63,7 +73,18 @@ def test_fictional_demo_is_isolated_read_only_and_revocable(tmp_path):
         assert all(unit['confirmed'] for unit in units)
         records = client.get(f'/api/areas/bistro-boh/records?from={day}&to={day}', headers=headers(token)).json['records']
         assert len([record for record in records if record['activity'] == 'temperature']) == 10
-        assert client.get('/api/archives/anything/download', headers=headers(token)).status_code == 403
+        assert client.get('/api/archives/anything/download', headers=headers(token)).status_code == 404
+        licensing_archives = [item for item in client.get('/api/archives', headers=headers(token)).json
+                      if item['document_type'].startswith('licensing_')]
+        assert len(licensing_archives) == 2
+        downloaded_licensing = [client.get(f"/api/archives/{item['id']}/download", headers=headers(token))
+                    for item in licensing_archives]
+        assert all(response.status_code == 200 and response.data.startswith(b'%PDF-1.4')
+               for response in downloaded_licensing)
+        assert any(b'Fictional demonstration: age could not be verified' in response.data
+               for response in downloaded_licensing)
+        assert any(b'Fictional demonstration incident' in response.data
+               for response in downloaded_licensing)
     revoke_demo(directory, 'Marlon')
     assert client.post('/api/login', json={'email': credentials['Marlon']['email'],
                                            'password': credentials['Marlon']['password']}).status_code == 401
