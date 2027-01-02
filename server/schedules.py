@@ -31,7 +31,12 @@ def deadline_instant(day,wall):
 
 def is_closed(conn,area,day):
     row=conn.execute('SELECT closed_weekdays FROM area_schedule WHERE area_id=?',(area,)).fetchone()
-    return (row is not None and day.weekday() in json.loads(row[0])) or conn.execute('SELECT 1 FROM area_holidays WHERE area_id=? AND day=?',(area,day.isoformat())).fetchone() is not None
+    planned=(row is not None and day.weekday() in json.loads(row[0])) or conn.execute('SELECT 1 FROM area_holidays WHERE area_id=? AND day=?',(area,day.isoformat())).fetchone() is not None
+    if planned: return True
+    return conn.execute(
+        "SELECT 1 FROM closure_periods WHERE area_id=? AND active=1 AND start_day<=? AND end_day>=? LIMIT 1",
+        (area,day.isoformat(),day.isoformat()),
+    ).fetchone() is not None
 
 def task_due(t,day):
     if not t['active']: return False
@@ -77,23 +82,28 @@ def period_bounds_for(task, day):
 def sync_task_occurrences(conn,area,day):
     """Create each period occurrence once and preserve missed periods as overdue."""
     generated=0
-    conn.execute(
-        "UPDATE task_occurrences SET status='overdue',overdue_at=COALESCE(overdue_at,?) "
-        "WHERE area_id=? AND status='outstanding' AND period_end<?",
-        (now(),area,day.isoformat()),
-    )
+    closed=is_closed(conn,area,day)
+    for occurrence in conn.execute(
+        "SELECT id,period_end FROM task_occurrences WHERE area_id=? AND status='outstanding' AND period_end<?",
+        (area,day.isoformat()),
+    ).fetchall():
+        if not closed:
+            conn.execute(
+                "UPDATE task_occurrences SET status='overdue',overdue_at=COALESCE(overdue_at,?) WHERE id=?",
+                (now(),occurrence['id']),
+            )
     for row in conn.execute('SELECT * FROM scheduled_tasks WHERE area_id=? AND active=1',(area,)):
         bounds=period_bounds_for(row,day)
         if bounds is None: continue
         key,start,end=bounds
         existing=conn.execute('SELECT id,status FROM task_occurrences WHERE task_id=? AND period_key=?',(row['id'],key)).fetchone()
         if existing:
-            if existing['status']=='outstanding' and day>end:
+            if existing['status']=='outstanding' and day>end and not is_closed(conn,area,day):
                 conn.execute("UPDATE task_occurrences SET status='overdue',overdue_at=? WHERE id=?",(now(),existing['id']))
             continue
         conn.execute(
             'INSERT INTO task_occurrences(id,task_id,area_id,period_key,period_start,period_end,status) VALUES(?,?,?,?,?,?,?)',
-            (uid(),row['id'],area,key,start.isoformat(),end.isoformat(),'overdue' if day>end else 'outstanding'),
+            (uid(),row['id'],area,key,start.isoformat(),end.isoformat(),'overdue' if day>end and not closed else 'outstanding'),
         )
         generated+=1
     return generated
@@ -196,13 +206,60 @@ def area_schedule(area):
     conn=db()
     if request.method=='GET':
         r=conn.execute('SELECT closed_weekdays FROM area_schedule WHERE area_id=?',(area,)).fetchone()
-        return jsonify({'closed_weekdays':json.loads(r[0]) if r else [],'holidays':[x[0] for x in conn.execute('SELECT day FROM area_holidays WHERE area_id=? ORDER BY day',(area,))]})
-    d=body(); weekdays=d.get('closed_weekdays'); holidays=d.get('holidays')
-    if set(d)!={'closed_weekdays','holidays'} or not isinstance(weekdays,list) or any(not isinstance(w,int) or isinstance(w,bool) or not 0<=w<=6 for w in weekdays) or len(set(weekdays))!=len(weekdays) or not isinstance(holidays,list) or len(holidays)>1000 or any(not parse_day(day) for day in holidays) or len(set(holidays))!=len(holidays): return fail('Invalid schedule')
+        periods=[dict(x) for x in conn.execute(
+            'SELECT id,start_day,end_day,reason,active,created_at FROM closure_periods WHERE area_id=? ORDER BY start_day,end_day,id',
+            (area,),
+        ).fetchall()]
+        return jsonify({'closed_weekdays':json.loads(r[0]) if r else [],'holidays':[x[0] for x in conn.execute('SELECT day FROM area_holidays WHERE area_id=? ORDER BY day',(area,))],'closure_periods':periods})
+    d=body(); weekdays=d.get('closed_weekdays'); holidays=d.get('holidays'); periods=d.get('closure_periods',[])
+    allowed_keys={'closed_weekdays','holidays','closure_periods'}
+    if set(d)-allowed_keys or not isinstance(weekdays,list) or any(not isinstance(w,int) or isinstance(w,bool) or not 0<=w<=6 for w in weekdays) or len(set(weekdays))!=len(weekdays) or not isinstance(holidays,list) or len(holidays)>1000 or any(not parse_day(day) for day in holidays) or len(set(holidays))!=len(holidays):
+        return fail('Invalid schedule')
+    if not isinstance(periods,list) or len(periods)>100:
+        return fail('Invalid closure periods')
     conn.execute('BEGIN IMMEDIATE')
     try:
         conn.execute('INSERT INTO area_schedule(area_id,closed_weekdays) VALUES(?,?) ON CONFLICT(area_id) DO UPDATE SET closed_weekdays=excluded.closed_weekdays',(area,dump(sorted(weekdays))))
         conn.execute('DELETE FROM area_holidays WHERE area_id=?',(area,));conn.executemany('INSERT INTO area_holidays(area_id,day) VALUES(?,?)',[(area,x) for x in sorted(holidays)])
+        existing={x['id']:dict(x) for x in conn.execute('SELECT * FROM closure_periods WHERE area_id=?',(area,)).fetchall()}
+        seen=set()
+        for period in periods:
+            if not isinstance(period,dict) or set(period)-{'id','start_day','end_day','reason','active'}:
+                conn.rollback();return fail('Invalid closure period')
+            start=parse_day(period.get('start_day')); end=parse_day(period.get('end_day')); reason=period.get('reason')
+            active=period.get('active',True)
+            if not start or not end or start>end or not string(reason,2000) or not isinstance(active,bool):
+                conn.rollback();return fail('Invalid closure period')
+            ident=period.get('id')
+            value={'area_id':area,'start_day':start.isoformat(),'end_day':end.isoformat(),'reason':reason.strip(),'active':int(active)}
+            if ident:
+                if not isinstance(ident,str) or ident not in existing:
+                    conn.rollback();return fail('Unknown closure period',404)
+                before=dict(existing[ident]); after={**before,**value}
+                conn.execute('UPDATE closure_periods SET start_day=?,end_day=?,reason=?,active=? WHERE id=? AND area_id=?',(value['start_day'],value['end_day'],value['reason'],value['active'],ident,area))
+                conn.execute(
+                    'INSERT INTO closure_history(closure_id,area_id,action,actor_id,actor_name,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                    (ident,area,'changed',g.user['id'],g.user['display_name'],dump(before),dump(after),reason.strip(),now()),
+                )
+                seen.add(ident)
+            else:
+                ident=uid()
+                conn.execute(
+                    'INSERT INTO closure_periods(id,area_id,start_day,end_day,reason,created_by,created_at,active) VALUES(?,?,?,?,?,?,?,?)',
+                    (ident,area,value['start_day'],value['end_day'],value['reason'],g.user['id'],now(),value['active']),
+                )
+                conn.execute(
+                    'INSERT INTO closure_history(closure_id,area_id,action,actor_id,actor_name,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                    (ident,area,'created',g.user['id'],g.user['display_name'],None,dump(value),reason.strip(),now()),
+                )
+                seen.add(ident)
+        for ident,before in existing.items():
+            if ident not in seen and before['active']==1:
+                conn.execute('UPDATE closure_periods SET active=0 WHERE id=?',(ident,))
+                conn.execute(
+                    'INSERT INTO closure_history(closure_id,area_id,action,actor_id,actor_name,before_json,after_json,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                    (ident,area,'removed',g.user['id'],g.user['display_name'],dump(before),'{}','Closure period removed',now()),
+                )
         audit(conn,g.user['id'],'schedule_edited',area,area,d);conn.commit()
     except Exception: conn.rollback(); raise
     return ('',204)
@@ -271,7 +328,7 @@ def complete_task(area,ident):
     if not row or not row['active'] or (not period_recurrence and not task_due(row,scheduled_day)) or is_closed(conn,area,scheduled_day): return fail('Task not due',404)
     if g.user['role']=='staff' and ((row['assigned_user_id'] and row['assigned_user_id']!=g.user['id']) or (row['assigned_role'] and row['assigned_role']!='staff')): return fail('Forbidden',403)
     action=d.get('corrective_action',''); note=d.get('note',''); temp=d.get('temperature_c'); photo=d.get('photo'); passed=d.get('passed')
-    allowed_fields={'passed','corrective_action','note','temperature_c','photo'}|({'exception'} if area=='deli' else set())
+    allowed_fields={'passed','scheduled_for','corrective_action','note','temperature_c','photo'}|({'exception'} if area=='deli' else set())
     if set(d)-allowed_fields or not isinstance(passed,bool) or not isinstance(action,str) or len(action)>2000 or not isinstance(note,str) or len(note)>2000: return fail('Invalid completion')
     if row['requires_note'] and not string(note,2000): return fail('Explanatory note is required')
     if row['requires_photo'] and not valid_photo(photo): return fail('Valid photo is required')

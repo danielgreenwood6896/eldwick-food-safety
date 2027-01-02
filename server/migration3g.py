@@ -50,4 +50,37 @@ def upgrade(conn):
         BEFORE DELETE ON task_occurrences BEGIN
             SELECT RAISE(ABORT,'task occurrences are historical');
         END;
+
+        CREATE TABLE IF NOT EXISTS closure_periods (
+            id TEXT PRIMARY KEY,
+            area_id TEXT NOT NULL REFERENCES areas(id),
+            start_day TEXT NOT NULL,
+            end_day TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_by TEXT NOT NULL REFERENCES users(id),
+            created_at TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
+        );
+        CREATE INDEX IF NOT EXISTS closure_periods_area_days
+            ON closure_periods(area_id,start_day,end_day,active);
+        CREATE TABLE IF NOT EXISTS closure_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            closure_id TEXT NOT NULL,
+            area_id TEXT NOT NULL REFERENCES areas(id),
+            action TEXT NOT NULL CHECK(action IN ('created','changed','removed','reopened')),
+            actor_id TEXT NOT NULL REFERENCES users(id),
+            actor_name TEXT NOT NULL,
+            before_json TEXT,
+            after_json TEXT,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS no_closure_history_update
+        BEFORE UPDATE ON closure_history BEGIN
+            SELECT RAISE(ABORT,'closure history is append-only');
+        END;
+        CREATE TRIGGER IF NOT EXISTS no_closure_history_delete
+        BEFORE DELETE ON closure_history BEGIN
+            SELECT RAISE(ABORT,'closure history is append-only');
+        END;
     ''')

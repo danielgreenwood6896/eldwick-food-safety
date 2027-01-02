@@ -27,7 +27,7 @@ async function api(path, method='GET', payload) {
 function chrome() {
   if(!S.user){$('#account').innerHTML='';$('#nav').hidden=true;$('#nav').innerHTML='';return;}
   $('#account').innerHTML=`<div><b>${e(S.user.display_name)}</b><small> · ${e(S.user.role.toUpperCase())}</small></div><label>Area<select id="area-select" aria-label="Operational area"><option value="">Select an area</option>${S.user.areas.map(a=>`<option value="${e(a)}" ${a===S.area?'selected':''}>${e(label(a))}</option>`).join('')}</select></label><button class="btn small" data-action="logout">Log out</button>`;
-  const links=[['today',"Today's Diary"],['records','Records & Reports'],...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer?[['four-weekly-reviews','Four-week review']]:[])];
+  const links=[['today',"Today's Diary"],['record','New record'],['records','Records & Reports'],...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer?[['four-weekly-reviews','Four-week review']]:[])];
   $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${(S.screen===id||id==='records'&&S.screen==='report')?'on':''}">${name}</a>`).join('');
 }
 function loginView() { $('#view').innerHTML=`<section class="card narrow hero"><p class="eyebrow">CENTRAL DEVELOPMENT</p><h1>Sign in</h1><p>Use synthetic development accounts only. This is not the public, browser-local prototype.</p><form id="login-form"><label class="field"><span>Email</span><input name="email" type="text" inputmode="email" placeholder="Email or practice username" autocomplete="username" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" type="submit">Sign in</button></form><p class="muted">Sessions are held in this tab's memory. Reloading requires a new sign-in.</p><details><summary>Set or reset your password</summary><p>Use the single-use token issued by an authorised administrator.</p><form id="reset-password-form"><label class="field"><span>Reset token</span><input name="token" type="password" autocomplete="off" required></label><label class="field"><span>New password (at least 12 characters)</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button class="btn" type="submit">Set password</button></form></details></section>`; }
@@ -45,10 +45,16 @@ async function recordsFor(area,from,to) {
 }
 async function legacyTodayView(area) {
   const today=ukToday();
-  const [opening,closing,records,tasks]=await Promise.all(['opening','closing'].map(k=>api(`/areas/${encodeURIComponent(area)}/checklists/${k}`)).concat([recordsFor(area,today,today),api(`/areas/${encodeURIComponent(area)}/tasks/today`)]));
+  const [opening,closing,records,tasks,schedule]=await Promise.all(['opening','closing'].map(k=>api(`/areas/${encodeURIComponent(area)}/checklists/${k}`)).concat([recordsFor(area,today,today),api(`/areas/${encodeURIComponent(area)}/tasks/today`),api(`/areas/${encodeURIComponent(area)}/schedule`)]));
   const checklist=(kind,versions)=>{const v=versions[0], qs=v?v.questions.filter(due):[], done=records.filter(r=>r.activity===kind).length;
     return `<div class="card"><h2>${kind==='opening'?'Opening':'Closing'} checks</h2><p>${v?`Version ${v.version} · ${qs.length} question(s) due today`:'Not yet configured'}</p><p class="muted">${done} submission(s) today. Review the records to assess completion.</p>${canWrite()&&qs.length?`<button class="btn primary" data-action="complete" data-kind="${kind}">Complete ${kind} checks</button>`:''}</div>`;};
-  return `${heading('Today',`UK date: ${today}`)}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div><section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">UK deadlines and completion status. A closed area cannot accept task completions.</p>${tasks.length?tasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK ${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete task</button>`:''}</article>`).join(''):'<p>No tasks due today.</p>'}</section>`;
+  const weekday=new Date(today+'T12:00:00Z').getUTCDay();
+  const closedByWeekday=schedule.closed_weekdays.includes((weekday+6)%7);
+  const closedPeriod=schedule.closure_periods?.find(p=>p.active&&p.start_day<=today&&p.end_day>=today);
+  const closed=closedByWeekday||schedule.holidays.includes(today)||Boolean(closedPeriod);
+  const reopenYesterday=closedPeriod?false:false;
+  const closureBanner=closed?`<section class="card warn"><h2>Closed</h2><p>${e(closedPeriod?.reason||'Area closure')}</p><p>Routine checks are not overdue while the area is closed. Approved monitoring remains mandatory where equipment or food is in use.</p></section>`:'';
+  return `${heading('Today',`UK date: ${today}`)}${closureBanner}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div><section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">UK deadlines and completion status. A closed area cannot accept task completions.</p>${tasks.length?tasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK ${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete task</button>`:''}</article>`).join(''):'<p>No tasks due today.</p>'}</section>`;
 }
 const adminScreens=[
   ['checklists','Safe methods & checklists'],['incidents','Incidents'],['weekly-reviews','Weekly reviews'],['approvals','Safety approvals'],
@@ -190,10 +196,11 @@ function diaryPrintView(area,day,records,opening,closing,equipment,incidents){
 async function todayView(area) {
   if(area!=='deli') return legacyTodayView(area);
   const day=ukToday();
-  const [opening,closing,records,equipment,tasks,incidents]=await Promise.all([
+  const [opening,closing,records,equipment,tasks,incidents,schedule]=await Promise.all([
     api(`/areas/${encodeURIComponent(area)}/checklists/opening`),api(`/areas/${encodeURIComponent(area)}/checklists/closing`),
     recordsFor(area,day,day),api(`/areas/${encodeURIComponent(area)}/equipment`),
     api(`/areas/${encodeURIComponent(area)}/tasks/today`),api(`/areas/${encodeURIComponent(area)}/incidents`),
+    api(`/areas/${encodeURIComponent(area)}/schedule`),
   ]);
   const units=equipment.filter(x=>x.active&&(x.min_c!==null||x.max_c!==null));
   S.diaryEquipment=units;S.diaryRecords=records;
@@ -311,7 +318,13 @@ async function recordView(area){
   if(!canWrite())throw new Error('This account is read-only.');
   const equipment=(await api(`/areas/${encodeURIComponent(area)}/equipment`)).filter(x=>x.active);
   const options=equipment.map(x=>`<option value="${e(x.id)}">${e(x.name)} · limits ${x.min_c===null?'—':e(x.min_c)} to ${x.max_c===null?'—':e(x.max_c)} °C</option>`).join('');
-  return `${heading('New central record','Submitted records are stored on the central development server.')}<section class="card"><h2>Equipment temperature</h2>${equipment.length?`<form id="temperature-form"><label class="field"><span>Equipment</span><select name="equipment" required><option value="">Choose equipment</option>${options}</select></label><label class="field"><span>Temperature °C</span><input name="temperature" type="number" step="any" required></label><label class="field"><span>Corrective action · required if outside the equipment limits</span><textarea name="action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save temperature</button></form>`:'<p>No active equipment is configured for this area.</p>'}</section><section class="card"><h2>Other activity · basic development entry</h2><p class="warn">These generic entries do not yet reproduce the existing food-specific forms or their validation. Do not use for real food safety records.</p><form id="activity-form"><label class="field"><span>Activity</span><select name="activity" required><option value="">Choose activity</option>${[['cleaning','Cleaning'],['delivery','Delivery'],['cook','Cooking'],['cool','Cooling'],['reheat','Reheating'],['hothold','Hot holding'],['probe','Probe'],['pest','Pest control'],['training','Training']].map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select></label><label class="field"><span>Description</span><textarea name="description" maxlength="2000" required></textarea></label><label class="field"><span>Result</span><select name="passed" required><option value="">Choose result</option><option value="yes">Satisfactory</option><option value="no">Problem</option></select></label><label class="field"><span>Corrective action · required if there is a problem</span><textarea name="action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save activity</button></form></section>`;
+  const nowDate=ukToday();
+  const delivery=`<form id="delivery-form" class="operational-form"><h2>Delivery record</h2><p class="muted">Date and time are recorded automatically in UK local time. Employee: ${e(S.user.display_name)}</p><label class="field"><span>Supplier *</span><input name="supplier" maxlength="200" required></label><label class="field"><span>Product / delivery description *</span><textarea name="description" maxlength="2000" required></textarea></label><label class="field"><span>Batch / reference</span><input name="batch" maxlength="200"></label><label class="field"><span>Delivery condition *</span><select name="delivery_condition" required><option value="">Choose condition</option><option value="satisfactory">Satisfactory</option><option value="damaged">Damaged</option><option value="unacceptable">Unacceptable</option><option value="quarantined">Quarantined</option></select></label><label class="checkline"><input type="checkbox" name="temperature_required"> Probe temperature required by approved procedure</label><label class="field"><span>Measured temperature °C</span><input name="temperature_c" type="number" step="any"></label><label class="field"><span>Outcome *</span><select name="outcome" required><option value="">Choose outcome</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option><option value="quarantined">Quarantined</option></select></label><label class="field"><span>Stock disposition</span><input name="stock_disposition" maxlength="500"></label><label class="field"><span>Corrective action (required when rejected or quarantined)</span><textarea name="corrective_action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save delivery</button></form>`;
+  const waste=`<form id="waste-form" class="operational-form"><h2>Food waste</h2><p class="muted">Area: ${e(label(area))} · Date and time recorded automatically · Employee: ${e(S.user.display_name)}</p><label class="field"><span>Food / product *</span><input name="food" maxlength="500" required></label><div class="grid2"><label class="field"><span>Quantity *</span><input name="quantity" type="number" min="0.001" step="any" required></label><label class="field"><span>Unit *</span><input name="unit" maxlength="50" placeholder="kg, portions, litres" required></label></div><label class="field"><span>Reason *</span><input name="reason" maxlength="500" required></label><label class="field"><span>Disposal method</span><input name="disposal_method" maxlength="500"></label><label class="field"><span>Linked incident ID, if food safety is involved</span><input name="incident_id" maxlength="200"></label><label class="field"><span>Corrective action</span><textarea name="corrective_action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save waste entry</button></form>`;
+  const probe=`<form id="probe-calibration-form" class="operational-form"><h2>Probe calibration</h2><p class="muted">Record the approved tolerance supplied for this probe and test method. Example limits are never assumed.</p><label class="field"><span>Probe identity *</span><input name="probe_identity" maxlength="200" required></label><label class="field"><span>Test method *</span><input name="test_method" maxlength="500" required></label><label class="field"><span>Actual readings °C *</span><textarea name="readings" placeholder="Separate readings with commas, for example 0.1, -0.1" required></textarea></label><label class="checkline"><input type="checkbox" name="use_range"> Use an approved minimum / maximum tolerance range</label><div class="grid2"><label class="field"><span>± approved tolerance °C</span><input name="approved_tolerance" type="number" min="0" step="any"></label><label class="field"><span>Minimum acceptable reading °C</span><input name="min_tolerance" type="number" step="any"></label><label class="field"><span>Maximum acceptable reading °C</span><input name="max_tolerance" type="number" step="any"></label></div><label class="field"><span>Corrective action (required for fail)</span><textarea name="corrective_action" maxlength="2000"></textarea></label><label class="checkline"><input type="checkbox" name="recheck_required"> Recheck required</label><label class="field"><span>Recheck date / time</span><input name="recheck_at" type="datetime-local"></label><button type="submit" class="btn primary">Save calibration</button></form>`;
+  const service=area==='bistro-boh'?`<form id="service-temperature-form" class="operational-form"><h2>Bistro BOH service temperature</h2><p class="muted">A measurement is mandatory. Satisfactory ticks are not accepted.</p><label class="field"><span>Product / dish *</span><input name="product" maxlength="500" required></label><label class="field"><span>Process *</span><select name="process" required><option value="">Choose process</option><option>Cooking</option><option>Reheating</option><option>Cooling</option><option>Hot holding</option><option>Other approved process</option></select></label><label class="field"><span>Batch / reference</span><input name="batch" maxlength="200"></label><label class="field"><span>Actual temperature °C *</span><input name="temperature_c" type="number" step="any" required></label><div class="grid2"><label class="field"><span>Approved minimum °C</span><input name="approved_min_c" type="number" step="any"></label><label class="field"><span>Approved maximum °C</span><input name="approved_max_c" type="number" step="any"></label></div><label class="field"><span>Approved limit / procedure reference</span><input name="approved_limit" maxlength="500"></label><label class="field"><span>Corrective action (required for exception)</span><textarea name="corrective_action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save service temperature</button></form>`:'';
+  const equipmentForm=`<section class="card"><h2>Equipment temperature</h2>${equipment.length?`<form id="temperature-form"><label class="field"><span>Equipment</span><select name="equipment" required><option value="">Choose equipment</option>${options}</select></label><label class="field"><span>Temperature °C</span><input name="temperature" type="number" step="any" required></label><label class="field"><span>Corrective action · required if outside the equipment limits</span><textarea name="action" maxlength="2000"></textarea></label><button type="submit" class="btn primary">Save temperature</button></form>`:'<p>No active equipment is configured for this area.</p>'}</section>`;
+  return `${heading('Operational records',`${e(label(area))} · ${e(nowDate)} UK`)}<section class="card"><p>All entries are authenticated to ${e(S.user.display_name)} and recorded automatically. SFBB-aligned digital records are not official FSA-issued forms.</p></section><section class="card">${delivery}</section><section class="card">${waste}</section><section class="card">${probe}</section>${service?`<section class="card">${service}</section>`:''}${equipmentForm}`;
 }
 function detailsOf(record,versions,equipment){
   const data=record.data||{}, fields=[];
@@ -336,6 +349,35 @@ function recordHtml(r,versions,equipment){
   const details=detailsOf(r,versions,equipment);
   return `<article class="record-entry"><h3>${e(r.activity)} · ${r.author_status==='unverified_import'?'<span class="bad-t">Unverified import</span>':r.passed?'<span class="pass">Passed</span>':'<span class="bad-t">Problem</span>'}</h3><dl><dt>Submitted</dt><dd>${e(ukTime(r.submitted_at))} UK <small>(${e(r.submitted_at)} UTC)</small></dd><dt>Employee</dt><dd>${e(r.display_name)}${r.author_status==='unverified_import'?' · import operator; original author unverified':''}</dd>${r.original_at?`<dt>Original date</dt><dd>${e(ukTime(r.original_at))} UK · unverified import</dd>`:''}${r.checklist_version!==null?`<dt>Checklist version</dt><dd>${e(r.checklist_version)} · ${e(r.checklist_version_id)}</dd>`:''}${details.map(([k,v,img])=>`<dt>${e(k)}</dt><dd>${img?`<img src="${e(v)}" alt="Attached record photograph">`:e(v)}</dd>`).join('')}<dt>Corrective action</dt><dd>${e(r.corrective_action||'None recorded')}</dd>${(r.corrections||[]).map(c=>`<dt>Linked correction</dt><dd>${e(c.correction)}\nReason: ${e(c.reason)}\n${e(ukTime(c.created_at))} UK · user ${e(c.user_id)}</dd>`).join('')}</dl></article>`;
 }
+function operationalRecordText(r){
+  const d=r.data||{};
+  const rows=[];
+  const add=(label,value)=>{if(value!==undefined&&value!==null&&value!=='')rows.push([label,String(value)]);};
+  if(r.record_type==='delivery'){
+    add('Supplier',d.supplier);add('Product / delivery',d.description);add('Batch / reference',d.batch);
+    add('Delivery condition',d.delivery_condition);add('Probe temperature required',d.temperature_required?'Yes':'No');
+    add('Measured temperature',d.temperature_c!==null&&d.temperature_c!==undefined?`${d.temperature_c} °C`:null);
+    add('Outcome',d.outcome);add('Stock disposition',d.stock_disposition);
+  }else if(r.record_type==='food_waste'){
+    add('Food / product',d.food);add('Quantity',d.quantity!==undefined?`${d.quantity} ${d.unit||''}`.trim():null);
+    add('Reason',d.reason);add('Disposal method',d.disposal_method);add('Linked incident',d.incident_id);
+  }else if(r.record_type==='probe_calibration'){
+    add('Probe identity',d.probe_identity);add('Test method',d.test_method);
+    add('Actual readings',Array.isArray(d.readings)?d.readings.map(v=>`${v} °C`).join(', '):null);
+    add('Approved ± tolerance',d.approved_tolerance!==null&&d.approved_tolerance!==undefined?`${d.approved_tolerance} °C`:null);
+    add('Approved range',d.min_tolerance!==null&&d.min_tolerance!==undefined&&d.max_tolerance!==null&&d.max_tolerance!==undefined?`${d.min_tolerance} to ${d.max_tolerance} °C`:null);
+    add('Recheck required',d.recheck_required?'Yes':'No');add('Recheck date / time',d.recheck_at);
+  }else if(r.record_type==='service_temperature'){
+    add('Process',d.process);add('Product / dish',d.product);add('Batch / reference',d.batch);
+    add('Measured temperature',d.temperature_c!==undefined?`${d.temperature_c} °C`:null);
+    add('Approved minimum',d.approved_min_c!==null&&d.approved_min_c!==undefined?`${d.approved_min_c} °C`:null);
+    add('Approved maximum',d.approved_max_c!==null&&d.approved_max_c!==undefined?`${d.approved_max_c} °C`:null);
+    add('Procedure reference',d.approved_limit);
+  }else{
+    add('Equipment',d.equipment_name_at_reading||d.equipment_id);add('Temperature',d.temperature_c!==undefined?`${d.temperature_c} °C`:null);
+  }
+  return rows;
+}
 async function recordsView(area,report){
   if(!S.to){S.to=ukToday();S.from=dateMinus(S.to,30);}
   const [records,opening,closing,equipment,operational]=await Promise.all([
@@ -350,7 +392,11 @@ async function recordsView(area,report){
   const filter=`<form id="filter-form" class="card no-print"><div class="filters"><label>From<input type="date" name="from" value="${e(S.from)}" required></label><label>To<input type="date" name="to" value="${e(S.to)}" required></label><label>Search records<input type="search" name="query" value="${e(S.query)}" placeholder="Optional text"></label><button class="btn primary" type="submit">Apply filters</button>${report?'<button class="btn" type="button" data-action="print">Print / save PDF</button>':''}</div></form>`;
   const folders=['Daily Diaries','Temperature Logs','Delivery Records','Service Temperature Records','Probe Calibration','Food Waste','Cleaning and Other Checks','Weekly Manager Reviews','Four-weekly Overall Reviews','Exceptions and Corrective Actions'];
   const folderLinks=folders.map(title=>`<li>${e(title)}</li>`).join('');
-  const operationalHtml=operational.records.length?operational.records.map(r=>`<article class="record-entry"><h3>${e(r.record_type.replaceAll('_',' '))} · ${r.passed?'Passed':'Exception'}</h3><dl><dt>Date and time</dt><dd>${e(ukTime(r.recorded_at))} UK</dd><dt>Employee</dt><dd>${e(r.display_name)}</dd><dt>Details</dt><dd>${e(JSON.stringify(r.data))}</dd><dt>Corrective action</dt><dd>${e(r.corrective_action||'None recorded')}</dd></dl><details><summary>View record details / Audit history</summary><pre>${e(JSON.stringify(r,null,2))}</pre></details></article>`).join(''):'<p>No operational records for this period.</p>';
+  const operationalTitles={delivery:'Delivery record',service_temperature:'Service temperature',food_waste:'Food waste',probe_calibration:'Probe calibration',equipment_temperature:'Equipment temperature'};
+  const operationalHtml=operational.records.length?operational.records.map(r=>{
+    const fields=operationalRecordText(r);
+    return `<article class="record-entry sfbb-record"><h3>${e(operationalTitles[r.record_type]||r.record_type.replaceAll('_',' '))} · ${r.passed?'Satisfactory':'Exception'}</h3><dl><dt>Date and time</dt><dd>${e(ukTime(r.recorded_at))} UK</dd><dt>Employee</dt><dd>${e(r.display_name)}</dd>${fields.map(([k,v])=>`<dt>${e(k)}</dt><dd>${e(v)}</dd>`).join('')}<dt>Corrective action / follow-up</dt><dd>${e(r.corrective_action||'None required')}</dd></dl></article>`;
+  }).join(''):'<p>No operational records for this period.</p>';
   return `${heading(report?'Inspection report':'Records & Reports','SFBB-aligned digital records — not official FSA-issued forms.')}${filter}<nav class="card sfbb-folder" aria-label="Record sections"><h2>Food safety record folder</h2><ol>${folderLinks}</ol></nav><section class="card report-only"><div class="report-heading"><img src="/central-assets/eldwick-logo.webp" alt=""><div><h1>Eldwick Creamery · Food Safety Hub</h1><p>SFBB-aligned digital record · ${e(label(area))}</p></div></div><p><b>Area:</b> ${e(label(area))} · <b>Period:</b> ${e(S.from)} to ${e(S.to)} (UK)${query?` · <b>Search:</b> ${e(S.query)}`:''}</p><h2>Completed operational records</h2>${operationalHtml}<h2>Daily and existing records</h2><p class="muted">${selected.length} matching record(s). Generated ${e(ukTime(new Date().toISOString()))} UK. Synthetic development data only.</p>${selected.length?selected.map(r=>recordHtml(r,versions,equipment)).join(''):'<p>No records match this selection.</p>'}</section>`;
 }
 // Job 3C: central-only administration. All permissions remain server-enforced.
@@ -388,7 +434,8 @@ async function tasksView(area){
 }
 async function scheduleView(area){
  const x=await api(`/areas/${encodeURIComponent(area)}/schedule`);
- return `${heading('Schedules','Set regular closed days and exceptional closures for this area.')}<form id="schedule-form" class="card"><fieldset><legend>Regular closed days</legend>${weekdays.map((v,i)=>boolbox('closed',v,x.closed_weekdays.includes(i)).replace('name="closed"',`name="closed" value="${i}"`)).join('')}</fieldset><label class="field"><span>Holiday / closure dates, one YYYY-MM-DD per line</span><textarea name="holidays" rows="5">${e(x.holidays.join('\n'))}</textarea></label><button type="submit" class="btn primary">Save schedule</button></form>`;
+ const periodLines=x.closure_periods?.filter(p=>p.active).map(p=>`${p.start_day}|${p.end_day}|${p.reason}`).join('\n')||'';
+ return `${heading('Schedules','Set regular closed days and inclusive closure periods for this area.')}<form id="schedule-form" class="card"><fieldset><legend>Regular closed days</legend>${weekdays.map((v,i)=>boolbox('closed',v,x.closed_weekdays.includes(i)).replace('name="closed"',`name="closed" value="${i}"`)).join('')}</fieldset><label class="field"><span>Planned closure / holiday dates, one YYYY-MM-DD per line</span><textarea name="holidays" rows="5">${e(x.holidays.join('\n'))}</textarea></label><label class="field"><span>Inclusive closure periods, one per line: YYYY-MM-DD|YYYY-MM-DD|Reason</span><textarea name="closure_periods" rows="5" placeholder="2027-01-10|2027-01-12|Planned refurbishment">${e(periodLines)}</textarea></label><p class="muted">Closure changes are audited. A closure applies only to ${e(label(area))}. Equipment procedures may still require monitoring.</p><button type="submit" class="btn primary">Save schedule</button></form>`;
 }
 async function taskCompletionView(area){
  const tasks=await api(`/areas/${encodeURIComponent(area)}/tasks/today`),t=tasks.find(x=>x.id===S.completeTaskId);
@@ -615,6 +662,46 @@ document.addEventListener('submit',async event=>{
       if(S.area!=='deli'||!canWrite())throw new Error('Problem reporting is not authorised.');
       const saved=await api('/areas/deli/records','POST',{activity:'diary_problem',data:{problem:form.elements.problem.value,affected:form.elements.affected.value,follow_up:form.elements.follow_up.value,follow_up_status:form.elements.follow_up_status.value},corrective_action:form.elements.action.value});
       await render();message(`Problem saved at ${ukTime(saved.submitted_at)}.`);
+    }else if(form.id==='delivery-form'){
+      const payload={
+        supplier:form.elements.supplier.value,description:form.elements.description.value,batch:form.elements.batch.value,
+        delivery_condition:form.elements.delivery_condition.value,temperature_required:form.elements.temperature_required.checked,
+        temperature_c:form.elements.temperature_c.value===''?null:Number(form.elements.temperature_c.value),
+        outcome:form.elements.outcome.value,stock_disposition:form.elements.stock_disposition.value,
+        corrective_action:form.elements.corrective_action.value,
+      };
+      const saved=await api(`/areas/${encodeURIComponent(S.area)}/deliveries`,'POST',payload);
+      await render();message(`Delivery saved at ${ukTime(saved.submitted_at)} · ${saved.passed?'Accepted.':'Rejected or quarantined.'}`);
+    }else if(form.id==='waste-form'){
+      const payload={
+        food:form.elements.food.value,quantity:Number(form.elements.quantity.value),unit:form.elements.unit.value,
+        reason:form.elements.reason.value,disposal_method:form.elements.disposal_method.value,
+        incident_id:form.elements.incident_id.value||null,corrective_action:form.elements.corrective_action.value,
+      };
+      const saved=await api(`/areas/${encodeURIComponent(S.area)}/food-waste`,'POST',payload);
+      await render();message(`Food waste entry saved at ${ukTime(saved.submitted_at)}.`);
+    }else if(form.id==='probe-calibration-form'){
+      const readings=form.elements.readings.value.split(',').map(x=>Number(x.trim())).filter(x=>Number.isFinite(x));
+      const payload={
+        probe_identity:form.elements.probe_identity.value,test_method:form.elements.test_method.value,
+        readings,approved_tolerance:form.elements.approved_tolerance.value===''?null:Number(form.elements.approved_tolerance.value),
+        min_tolerance:form.elements.min_tolerance.value===''?null:Number(form.elements.min_tolerance.value),
+        max_tolerance:form.elements.max_tolerance.value===''?null:Number(form.elements.max_tolerance.value),
+        corrective_action:form.elements.corrective_action.value,recheck_required:form.elements.recheck_required.checked,
+        recheck_at:form.elements.recheck_at.value||null,
+      };
+      const saved=await api(`/areas/${encodeURIComponent(S.area)}/probe-calibrations`,'POST',payload);
+      await render();message(`Probe calibration saved at ${ukTime(saved.submitted_at)} · ${saved.passed?'Passed.':'Failed — corrective action recorded.'}`);
+    }else if(form.id==='service-temperature-form'){
+      const payload={
+        process:form.elements.process.value,product:form.elements.product.value,batch:form.elements.batch.value,
+        temperature_c:Number(form.elements.temperature_c.value),
+        approved_min_c:form.elements.approved_min_c.value===''?null:Number(form.elements.approved_min_c.value),
+        approved_max_c:form.elements.approved_max_c.value===''?null:Number(form.elements.approved_max_c.value),
+        approved_limit:form.elements.approved_limit.value,corrective_action:form.elements.corrective_action.value,
+      };
+      const saved=await api(`/areas/${encodeURIComponent(S.area)}/service-temperatures`,'POST',payload);
+      await render();message(`Service temperature saved at ${ukTime(saved.submitted_at)} · ${saved.passed?'Within limit.':'Exception — corrective action recorded.'}`);
     }else if(form.classList.contains('temperature-form')){
       const equipment=S.diaryEquipment.find(x=>x.id===form.dataset.equipment);
       if(!equipment)throw new Error('Equipment configuration changed. Reload the diary.');
@@ -681,7 +768,20 @@ document.addEventListener('submit',async event=>{
       const base=`/areas/${encodeURIComponent(S.area)}/tasks`,url=S.taskEdit?`${base}/${encodeURIComponent(S.taskEdit.id)}/edit`:base;
       const out=await api(url,'POST',payload);S.taskEdit=null;await render();message(out?.status==='draft'?'Draft created: open Approvals to submit.':'Task and deadline saved.');
     }else if(form.id==='schedule-form'){
-      await api(`/areas/${encodeURIComponent(S.area)}/schedule`,'POST',{closed_weekdays:[...form.querySelectorAll('[name=closed]:checked')].map(x=>Number(x.value)),holidays:form.elements.holidays.value.split(/\s+/).filter(Boolean)});await render();message('Schedule saved.');
+      const closurePeriods=[];
+      const existing=(await api(`/areas/${encodeURIComponent(S.area)}/schedule`)).closure_periods||[];
+      for(const line of form.elements.closure_periods.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)){
+        const [start,end,...reasonParts]=line.split('|');
+        const reason=reasonParts.join('|').trim();
+        if(!start||!end||!reason)throw new Error('Each closure period must use start|end|reason.');
+        const match=existing.find(p=>p.start_day===start&&p.end_day===end&&p.active);
+        closurePeriods.push({id:match?.id||undefined,start_day:start,end_day:end,reason,active:true});
+      }
+      await api(`/areas/${encodeURIComponent(S.area)}/schedule`,'POST',{
+        closed_weekdays:[...form.querySelectorAll('[name=closed]:checked')].map(x=>Number(x.value)),
+        holidays:form.elements.holidays.value.split(/\s+/).filter(Boolean),
+        closure_periods:closurePeriods,
+      });await render();message('Schedule and closure periods saved.');
     }else if(form.id==='task-complete-form'){
       const payload={passed:form.elements.passed.value==='yes',corrective_action:form.elements.action.value};
       if(form.elements.note)payload.note=form.elements.note.value;if(form.elements.temperature_c)payload.temperature_c=form.elements.temperature_c.valueAsNumber;if(form.elements.photo)payload.photo=await fileData(form.elements.photo.files[0]);

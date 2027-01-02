@@ -569,6 +569,10 @@ def delivery_record(area):
         return fail('Invalid delivery condition')
     if d.get('batch') is not None and not isinstance(d.get('batch'),str):
         return fail('Invalid batch or reference')
+    if d.get('stock_disposition') is not None and (not isinstance(d['stock_disposition'],str) or len(d['stock_disposition'])>500):
+        return fail('Invalid stock disposition')
+    if not isinstance(d.get('corrective_action',''),str) or len(d.get('corrective_action',''))>2000:
+        return fail('Invalid corrective action')
     action=d.get('corrective_action','')
     if d['outcome']=='accepted':
         passed=True
@@ -658,6 +662,14 @@ def probe_calibration_record(area):
     action=d.get('corrective_action','')
     if not passed and not string(action,2000): return fail('Corrective action is required')
     if not isinstance(d.get('recheck_required'),bool): return fail('Recheck requirement is required')
+    recheck_at=d.get('recheck_at')
+    if recheck_at is not None:
+        if not isinstance(recheck_at,str) or len(recheck_at)>100:
+            return fail('Invalid recheck date or time')
+        try:
+            datetime.fromisoformat(recheck_at.replace('Z','+00:00'))
+        except ValueError:
+            return fail('Invalid recheck date or time')
     payload={'probe_identity':d['probe_identity'].strip(),'test_method':d['test_method'].strip(),'readings':readings,
              'approved_tolerance':tolerance,'min_tolerance':low,'max_tolerance':high,'failed_readings':failures,
              'recheck_required':d['recheck_required'],'recheck_at':d.get('recheck_at')}
