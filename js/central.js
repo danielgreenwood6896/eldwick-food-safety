@@ -402,8 +402,8 @@ function checklistCard(kind,versions,records){
   const closingEntry=records.filter(r=>r.activity==='closing').sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at))[0];
   const labelText=kind==='opening'?'Opening':'Closing';
   let state=!version?'Not configured':!questions.length?'No checks due':entry?(entry.passed?'Completed':'Problem recorded'):'Not started';
-  const due=Boolean(version&&questions.length);
-  const open=kind==='opening'?(due&&!entry):(due&&!closingEntry&&Boolean(openingEntry?.passed));
+  const checksDue=Boolean(version&&questions.length);
+  const open=kind==='opening'?(checksDue&&!entry):(checksDue&&!closingEntry&&Boolean(openingEntry?.passed));
   return `<details class="card diary-checks diary-check-section" data-check-kind="${e(kind)}" ${open?'open':''}><summary class="diary-check-heading"><span><p class="eyebrow">${e(labelText.toUpperCase())} CHECKS</p><strong>${e(labelText)} Checks</strong></span><span class="diary-status diary-section-status ${entry?.passed?'good':entry?'bad':''}">${e(state)}</span></summary><div class="diary-check-content">
     ${!version?`<p class="warn">No ${e(labelText.toLowerCase())} checklist is configured. An authorised manager must configure and approve it.</p>`:!questions.length?'<p class="muted">No active questions are due today.</p>':entry?`<p class="muted">Recorded by ${e(entry.display_name)} · ${e(ukTime(entry.submitted_at))}${entry.passed?'':' · problem and corrective action recorded'}</p>`:canWrite()?checklistForm(kind,version,questions):'<p class="muted">No checks have been recorded today.</p>'}
       ${entry&&!entry.passed?`<p class="warn">A failed check is recorded. Review its corrective action and follow-up below.</p>`:''}
