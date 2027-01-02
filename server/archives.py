@@ -82,6 +82,78 @@ def licensing_pdf_line(row):
     return ' | '.join(lines)
 
 
+def creamery_makesheet_lines(conn, batch_id, source_version):
+    row = conn.execute(
+        'SELECT b.batch_number,v.*,u.display_name AS recorded_by_name,r.name AS recipe_name,'
+        'c.name AS cheese_type_name,p.name AS process_name FROM creamery_batches b '
+        'JOIN creamery_batch_versions v ON v.batch_id=b.id JOIN users u ON u.id=v.recorded_by '
+        'LEFT JOIN cf_recipes r ON r.recipe_id=v.recipe_template_id '
+        'LEFT JOIN cf_cheese_types c ON c.cheese_type_id=r.cheese_type_id '
+        'LEFT JOIN cf_process_templates p ON p.process_template_id=v.process_template_id '
+        'WHERE b.id=? AND v.version=?',
+        (batch_id, source_version),
+    ).fetchone()
+    if not row:
+        return None
+    record = json.loads(row['record_json'])
+    lines = [
+        'Completed Creamery makesheet',
+        f"Batch number: {row['batch_number']}",
+        f"Cheese type: {row['cheese_type_name'] or record['product']}",
+        f"Recipe template: {row['recipe_name'] or 'Not selected'} | process: {row['process_name'] or 'Not selected'}",
+        f"Recipe/template version: {source_version}",
+        f"Correction reason: {row['correction_reason'] or 'Original makesheet version'}",
+        f"Production date: {record['make_date']} | status: {record['status']}",
+        f"Recorded by: {row['recorded_by_name']} | server timestamp: {row['recorded_at']}",
+        f"Responsible cheesemaker: {record['responsible_cheesemaker']}",
+        f"Milk source: {record['milk_source']} | milk lot: {record.get('milk_lot') or record['milk_intake_reference']}",
+        f"Milk volume: {record['milk_quantity']} {record['milk_unit']} | intake reference: {record['milk_intake_reference']}",
+    ]
+    treatment = record.get('pasteurisation')
+    if treatment:
+        lines.append(
+            f"Milk treatment: {treatment['treatment']} | actual temperature: {treatment['actual_temperature_c']} C | "
+            f"start: {treatment['started_at']} | finish: {treatment['completed_at']} | {treatment['notes']}"
+        )
+    lines.append('Ingredients and additions:')
+    lines.extend(
+        f"{item['name']} | actual quantity {item['quantity']} {item['unit']} | lot {item.get('lot_number') or 'not recorded'} | "
+        f"added {item['observed_at']} | {item.get('category') or ''}"
+        for item in record['additions']
+    )
+    lines.append('Actual process readings:')
+    lines.extend(
+        f"{item['label']} | {item['kind']} {item['value']} {item['unit']} | observed {item['observed_at']} | {item.get('note') or ''}"
+        for item in record['measurements']
+    )
+    lines.append('Process stages:')
+    for stage in record['processing_stages']:
+        step = conn.execute('SELECT title FROM cf_process_steps WHERE step_id=?', (stage['stage_id'],)).fetchone()
+        lines.append(
+            f"{step['title'] if step else stage['stage_id']} | {stage['status']} | started {stage['started_at']} | "
+            f"completed {stage['completed_at']} | {stage['notes']}"
+        )
+    lines.append('Salting:')
+    lines.extend(
+        f"{item['method']} | {item['quantity']} {item['unit']} | {item['observed_at']}"
+        for item in record['salting']
+    )
+    result = record.get('yield')
+    lines.append(f"Yield: {result['quantity']} {result['unit']}" if result else 'Yield: not recorded')
+    lines.append(f"Number of cheeses: {record.get('number_of_cheeses') if record.get('number_of_cheeses') is not None else 'not recorded'}")
+    lines.append(f"Batch aging location: {record.get('ageing_location') or 'not recorded'}")
+    lines.extend(f"Rind treatment: {item['treatment']} | {item['observed_at']} | {item['notes']}" for item in record.get('rind_treatments', []))
+    lines.extend(f"Batch loss: {loss['quantity']} {loss['unit']} | {loss['reason']} | {loss['recorded_at']}" for loss in record.get('batch_losses', []))
+    lines.extend(f"Maturation observation: {item['observed_at']} | {item['observation']}" for item in record['maturation_observations'])
+    lines.extend(f"Deviation: {item['observed_at']} | {item['description']}" for item in record['deviations'])
+    lines.extend(f"Corrective action: {item['recorded_at']} | {item['action']}" for item in record['corrective_actions'])
+    lines.extend(f"Manager review: {review['outcome']} | {review['reviewer_name']} | {review['created_at']} | {review['comments']}" for review in conn.execute(
+        'SELECT * FROM creamery_batch_reviews WHERE batch_id=? ORDER BY created_at,id', (batch_id,),
+    ))
+    lines.append(f"Makesheet reference: {record.get('makesheet_reference') or 'not recorded'}")
+    return lines
+
+
 def make_pdf(title, body_lines):
     source_lines = ["SFBB-aligned digital document - not an official FSA-issued document", title]
     source_lines.extend(str(line) for line in body_lines)
@@ -154,8 +226,11 @@ def generate_archive(area):
     if not isinstance(document_type, str) or len(document_type) > 100:
         return fail("Invalid document type")
     licensing_document = document_type in ("licensing_age_register", "licensing_incident_register")
+    makesheet_document = document_type == "creamery_makesheet"
     if licensing_document and area != "bistro-foh":
         return fail("Licensing archives are available only for Bistro Front of House", 404)
+    if makesheet_document and area != "creamery":
+        return fail("Makesheet archives are available only for the Creamery", 404)
     period_start = data.get("period_start") or data.get("from")
     period_end = data.get("period_end") or data.get("to")
     source_record_id = data.get("source_record_id")
@@ -172,7 +247,15 @@ def generate_archive(area):
         f"Source record: {source_record_id or 'area records'}",
         f"Source version: {source_version or 'current'}",
     ]
-    if licensing_document:
+    if makesheet_document:
+        source_version = data.get('source_version')
+        if not isinstance(source_record_id, str) or not isinstance(source_version, int) or isinstance(source_version, bool) or source_version < 1:
+            return fail('A batch ID and immutable version are required')
+        batch_lines = creamery_makesheet_lines(conn, source_record_id, source_version)
+        if batch_lines is None:
+            return fail('Makesheet version not found', 404)
+        lines.extend(batch_lines)
+    elif licensing_document:
         try:
             valid_period = (isinstance(period_start, str) and isinstance(period_end, str)
                             and date.fromisoformat(period_start) <= date.fromisoformat(period_end))

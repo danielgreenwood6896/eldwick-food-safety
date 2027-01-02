@@ -54,6 +54,9 @@ def test_fictional_demo_is_isolated_read_only_and_revocable(tmp_path):
         assert client.get('/api/areas/deli/tasks/today', headers=headers(token)).status_code == 200
         assert client.get('/api/areas/creamery/batches', headers=headers(token)).status_code == 200
         assert client.get('/api/areas/creamery/batch-configuration', headers=headers(token)).status_code == 200
+        assert client.get('/api/areas/creamery/makesheet-templates', headers=headers(token)).status_code == 200
+        assert client.post('/api/areas/creamery/makesheet-templates', headers=headers(token), json={}).status_code == 403
+        assert client.post('/api/areas/creamery/batches', headers=headers(token), json={}).status_code == 403
         assert client.get('/api/archives', headers=headers(token)).status_code == 200
         licensing_config = client.get('/api/areas/bistro-foh/licensing/configuration', headers=headers(token))
         assert licensing_config.status_code == 200

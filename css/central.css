@@ -53,7 +53,17 @@
 .licensing-entry details{margin-top:8px}
 .licensing-pdf-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:end}
 .licensing-pdf-form .field{margin:0}
+.creamery-makesheets{min-width:0}
+.creamery-makesheets>h2{margin:0 0 12px}
+.recipe-template{padding-block:14px}
+.recipe-template h3{margin:0 0 5px}
+.recipe-template details{margin:8px 0}
+.makesheet-entry,.batch-ingredient,.batch-stage{min-width:0;margin:10px 0;border:1px solid var(--line);border-radius:8px;padding:12px}
+.makesheet-entry legend,.batch-ingredient summary,.batch-stage summary{max-width:100%;overflow-wrap:anywhere;font-weight:700;padding-inline:5px;cursor:pointer}
+.batch-ingredient-fields[hidden]{display:none}
+.creamery-batch-review-form{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 @media(max-width:600px){.licensing-pdf-form{grid-template-columns:1fr}.licensing-categories .btn{flex:1 1 45%;min-width:0;white-space:normal}}
+@media(max-width:600px){.makesheet-entry,.batch-ingredient,.batch-stage{padding:9px;margin:8px 0}.recipe-template{overflow-wrap:anywhere}.creamery-batch-review-form .btn{width:100%}}
 @media(max-width:600px){.dictation-toolbar{align-items:flex-start;flex-direction:column}}
 @media print{
   body.deli-diary header,body.deli-diary #nav,body.deli-diary .prototype,body.deli-diary #message,body.deli-diary noscript{display:none!important}

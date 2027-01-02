@@ -2,7 +2,7 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const names = {'bistro-foh':'Bistro Front of House','bistro-boh':'Bistro Back of House','deli':'The Deli','creamery':'Eldwick Creamery'};
-const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,from:'',to:'',query:'',licensingFilters:{from:'',to:'',q:'',type:''},diaryEquipment:[],diaryRecords:[],diaryTemperatureSlots:[],diaryLastTemperatures:{},weeklyPeriodStart:'',fourWeeklyPeriodStart:'',practiceName:'',practicePin:''};
+const S = {token:null,user:null,area:'',screen:'areas',generation:0,editor:null,from:'',to:'',query:'',licensingFilters:{from:'',to:'',q:'',type:''},makesheetTemplates:[],diaryEquipment:[],diaryRecords:[],diaryTemperatureSlots:[],diaryLastTemperatures:{},weeklyPeriodStart:'',fourWeeklyPeriodStart:'',practiceName:'',practicePin:''};
 const label = id => names[id] || id;
 const isManager = () => S.user && ['admin','manager'].includes(S.user.role);
 const canWrite = () => S.user && ['admin','manager','staff'].includes(S.user.role);
@@ -27,7 +27,7 @@ async function api(path, method='GET', payload) {
 function chrome() {
   if(!S.user){$('#account').innerHTML='';$('#nav').hidden=true;$('#nav').innerHTML='';return;}
   $('#account').innerHTML=`<div><b>${e(S.user.display_name)}</b><small> · ${e(S.user.role.toUpperCase())}</small></div><label>Area<select id="area-select" aria-label="Operational area"><option value="">Select an area</option>${S.user.areas.map(a=>`<option value="${e(a)}" ${a===S.area?'selected':''}>${e(label(a))}</option>`).join('')}</select></label><button class="btn small" data-action="logout">Log out</button>`;
-  const links=[['today',"Today's Diary"],...(canWrite()?[['record','New record']]:[['checklists','Checklists']]),['records','Records & Reports'],...(S.area==='bistro-foh'?[['licensing','Licensing & Incidents']]:[]),...(S.user.demo_read_only?[['weekly-reviews','Weekly review']]:[]),...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer||S.user.demo_read_only?[['four-weekly-reviews','Four-week review']]:[])];
+  const links=[['today',"Today's Diary"],...(canWrite()?[['record','New record']]:[['checklists','Checklists']]),['records','Records & Reports'],...(S.area==='creamery'?[['makesheets','Makesheets & Batches']]:[]),...(S.area==='bistro-foh'?[['licensing','Licensing & Incidents']]:[]),...(S.user.demo_read_only?[['weekly-reviews','Weekly review']]:[]),...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer||S.user.demo_read_only?[['four-weekly-reviews','Four-week review']]:[])];
   $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${(S.screen===id||id==='records'&&S.screen==='report')?'on':''}">${name}</a>`).join('');
 }
 function loginView() {
@@ -83,40 +83,59 @@ function bistroTemperatureTable(slots,equipment,records,lastByEquipment){
   }).join('');
   return `<section class="card spaced-top"><h2>Bistro BOH fridge and freezer temperatures</h2><p class="muted">Paper-table rows are provisional until an authorised manager links and confirms each actual configured unit. Each opening and closing measurement is recorded once and re-used in reports.</p><div class="temperature-table-wrap"><table class="temperature-table"><thead><tr><th>Equipment row</th><th>Opening</th><th>Closing</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
-function batchDataForm(config){
-  const fields=config?.fields||[],stages=config?.stages||[];
+function templateStageFields(template){
+  return (template?.process_steps||[]).map(step=>`<details class="batch-stage" data-step-id="${e(step.step_id)}"><summary>${e(step.title)}</summary><input type="hidden" name="stage-id" value="${e(step.step_id)}"><p>${e(step.description||'')}</p><p class="muted">${step.temperature_target_celsius!==null?`Template temperature target: ${e(step.temperature_target_celsius)} °C${step.temperature_tolerance!==null?` ± ${e(step.temperature_tolerance)} °C`:''} · `:''}${step.ph_target!==null?`Template pH target: ${e(step.ph_target)}${step.ph_tolerance!==null?` ± ${e(step.ph_tolerance)}`:''}`:''}</p>${step.substeps?.length?`<ul>${step.substeps.map(item=>`<li>${e(item.description)}</li>`).join('')}</ul>`:''}<label class="field"><span>Stage status</span><select name="stage-status"><option value="not_started">Not started</option><option value="in_progress">In progress</option><option value="recorded">Recorded</option><option value="not_applicable">Not applicable</option></select></label><div class="grid2"><label class="field"><span>Actual start</span><input type="datetime-local" name="stage-start"></label><label class="field"><span>Actual completion</span><input type="datetime-local" name="stage-end"></label></div>${step.temperature_target_celsius!==null?`<div class="grid2"><label class="field"><span>Actual temperature (°C)</span><input type="number" step="any" inputmode="decimal" name="actual-temperature"></label><label class="field"><span>Temperature observation time</span><input type="datetime-local" name="temperature-observed-at"></label></div>`:''}${step.ph_target!==null?`<div class="grid2"><label class="field"><span>Actual pH</span><input type="number" min="0" max="14" step="any" name="actual-ph"></label><label class="field"><span>pH observation time</span><input type="datetime-local" name="ph-observed-at"></label></div>`:''}<label class="field"><span>Actual observation</span><textarea name="stage-notes" maxlength="2000"></textarea></label></details>`).join('');
+}
+function templateIngredientFields(template){
+  return (template?.ingredients||[]).map(item=>`<details class="batch-ingredient" data-name="${e(item.name)}" data-unit="${e(item.unit)}" data-category="${e(item.category)}" data-optional="${item.is_optional?'true':'false'}"><summary>${e(item.name)}${item.is_optional?' · optional':''}</summary>${item.preparation_notes?`<p>${e(item.preparation_notes)}</p>`:''}${item.is_optional?'<label class="checkline"><input type="checkbox" data-use-ingredient>Include this addition</label>':''}<div class="batch-ingredient-fields" ${item.is_optional?'hidden':''}><div class="grid2"><label class="field"><span>Actual quantity (${e(item.unit)})</span><input type="number" min="0.0001" step="any" data-actual-quantity ${item.is_optional?'disabled':''} ${item.is_optional?'':'required'}></label><label class="field"><span>Supplier lot number</span><input maxlength="200" data-actual-lot ${item.is_optional?'disabled':''} ${item.is_optional?'':'required'}></label><label class="field"><span>Addition time</span><input type="datetime-local" data-actual-time ${item.is_optional?'disabled':''} ${item.is_optional?'':'required'}></label></div></div></details>`).join('');
+}
+function batchDataForm(config,templates){
+  const template=templates[0];
+  if(!template)return '';
+  const fields=config?.fields||[];
   const custom=fields.map(field=>`<label class="field"><span>${e(field.label)}${field.required?' *':''}</span><input name="custom-${e(field.id)}" type="${field.type==='date'?'date':field.type==='datetime'?'datetime-local':['number','temperature','ph'].includes(field.type)?'number':'text'}" ${['number','temperature','ph'].includes(field.type)?'step="any"':''} ${field.required?'required':''}></label>`).join('');
-  const stageFields=stages.map(stage=>`<fieldset class="batch-stage"><legend>${e(stage.label)}</legend><input type="hidden" name="stage-id" value="${e(stage.id)}"><label class="field"><span>Status</span><select name="stage-status"><option value="not_started">Not started</option><option value="in_progress">In progress</option><option value="recorded">Recorded</option><option value="not_applicable">Not applicable</option></select></label><div class="grid2"><label class="field"><span>Actual start time (optional)</span><input type="datetime-local" name="stage-start"></label><label class="field"><span>Actual end time (optional)</span><input type="datetime-local" name="stage-end"></label></div><label class="field"><span>Observation</span><textarea name="stage-notes" maxlength="2000"></textarea></label></fieldset>`).join('');
-  return `<form id="creamery-batch-form" class="operational-form"><h3>New Creamery batch record</h3><p class="muted">Infrastructure only: use the actual makesheet when supplied. No recipe, processing limits or production instructions are provided here.</p>
-    <div class="grid2"><label class="field"><span>Batch number *</span><input name="batch_number" maxlength="100" required></label><label class="field"><span>Product *</span><input name="product" maxlength="200" required></label><label class="field"><span>Make date *</span><input name="make_date" type="date" required></label><label class="field"><span>Responsible cheesemaker *</span><input name="responsible_cheesemaker" maxlength="200" required></label><label class="field"><span>Milk source *</span><input name="milk_source" maxlength="300" required></label><label class="field"><span>Milk quantity *</span><input name="milk_quantity" type="number" min="0.001" step="any" required></label><label class="field"><span>Milk unit *</span><input name="milk_unit" maxlength="40" required></label><label class="field"><span>Milk intake traceability reference *</span><input name="milk_intake_reference" maxlength="200" required></label></div>
-    <label class="field"><span>Makesheet reference (optional until supplied)</span><input name="makesheet_reference" maxlength="500"></label>
-    ${custom?`<fieldset><legend>Configured additional fields</legend>${custom}</fieldset>`:''}
-    ${stageFields?`<fieldset><legend>Configured processing stages</legend>${stageFields}</fieldset>`:'<p class="muted">No processing stages are configured. Add names from the makesheet when available.</p>'}
-    <details class="batch-data-details"><summary>Measurements, additions, salting, yield and observations</summary>
-      <label class="field"><span>Actual temperature / pH / other measurements (JSON list)</span><textarea name="measurements">[]</textarea></label>
-      <label class="field"><span>Cultures, rennet and other additions (JSON list)</span><textarea name="additions">[]</textarea></label>
-      <label class="field"><span>Salting observations (JSON list)</span><textarea name="salting">[]</textarea></label>
-      <div class="grid2"><label class="field"><span>Yield quantity</span><input name="yield_quantity" type="number" min="0" step="any"></label><label class="field"><span>Yield unit</span><input name="yield_unit" maxlength="40"></label></div>
-      <label class="field"><span>Maturation observations (JSON list)</span><textarea name="maturation_observations">[]</textarea></label>
-      <label class="field"><span>Deviations (JSON list)</span><textarea name="deviations">[]</textarea></label>
-      <label class="field"><span>Corrective actions (JSON list)</span><textarea name="corrective_actions">[]</textarea></label>
-    </details>
-    <label class="field"><span>Batch record status</span><select name="status"><option value="in_progress">In progress</option><option value="on_hold">On hold</option><option value="awaiting_review">Awaiting review</option></select></label>
-    <button class="btn primary" type="submit">Save batch record</button></form>`;
+  return `<form id="creamery-batch-form" class="operational-form"><h3>Start a makesheet</h3><label class="field"><span>Cheese recipe template</span><select name="recipe_template_id" id="batch-recipe-template" required>${templates.map(item=>opt(item.recipe_id,`${item.cheese_type.name} · ${item.name} · v${item.version}`,template.recipe_id)).join('')}</select></label><label class="field"><span>Batch product</span><input name="product" value="${e(template.name)}" readonly required></label><div class="grid2"><label class="field"><span>Batch number *</span><input name="batch_number" maxlength="100" required></label><label class="field"><span>Production date *</span><input name="make_date" type="date" required></label><label class="field"><span>Responsible cheesemaker *</span><input name="responsible_cheesemaker" maxlength="200" required></label><label class="field"><span>Milk source *</span><input name="milk_source" maxlength="300" required></label><label class="field"><span>Milk lot *</span><input name="milk_lot" maxlength="200" required></label><label class="field"><span>Milk intake reference *</span><input name="milk_intake_reference" maxlength="200" required></label><label class="field"><span>Milk volume *</span><input name="milk_quantity" type="number" min="0.001" step="any" required></label><label class="field"><span>Volume unit *</span><input name="milk_unit" maxlength="40" value="L" required></label></div><label class="field"><span>Makesheet reference</span><input name="makesheet_reference" maxlength="500"></label>
+    <details open><summary>Actual ingredients and traceability</summary><div id="batch-template-ingredients">${templateIngredientFields(template)}</div></details>
+    <details open><summary>Actual process stages and readings</summary><div id="batch-template-steps">${templateStageFields(template)}</div></details>
+    <details><summary>Milk treatment</summary><label class="field"><span>Treatment recorded</span><input name="treatment" maxlength="120" placeholder="Enter actual treatment, or leave blank"></label><div class="grid2"><label class="field"><span>Actual temperature (°C)</span><input name="treatment_temperature" type="number" step="any"></label><label class="field"><span>Start time</span><input name="treatment_started" type="datetime-local"></label><label class="field"><span>Completion time</span><input name="treatment_completed" type="datetime-local"></label></div><label class="field"><span>Notes</span><textarea name="treatment_notes" maxlength="2000"></textarea></label></details>
+    <details><summary>Salting, yield and maturation</summary><fieldset class="makesheet-entry"><legend>Salting entry</legend><div class="grid2"><label class="field"><span>Method</span><input name="salting_method" maxlength="200"></label><label class="field"><span>Actual quantity</span><input name="salting_quantity" type="number" min="0.0001" step="any"></label><label class="field"><span>Unit</span><input name="salting_unit" maxlength="40"></label><label class="field"><span>Observed at</span><input name="salting_observed_at" type="datetime-local"></label></div></fieldset><div class="grid2"><label class="field"><span>Actual yield</span><input name="yield_quantity" type="number" min="0" step="any"></label><label class="field"><span>Yield unit</span><input name="yield_unit" maxlength="40"></label><label class="field"><span>Number of cheeses</span><input name="number_of_cheeses" type="number" min="0" step="1"></label><label class="field"><span>Ageing location</span><input name="ageing_location" maxlength="200"></label></div><fieldset class="makesheet-entry"><legend>Rind treatment, if applicable</legend><label class="field"><span>Treatment</span><input name="rind_treatment" maxlength="500"></label><label class="field"><span>Observed at</span><input name="rind_treatment_time" type="datetime-local"></label><label class="field"><span>Notes</span><textarea name="rind_treatment_notes" maxlength="2000"></textarea></label></fieldset><fieldset class="makesheet-entry"><legend>Batch loss, if any</legend><div class="grid2"><label class="field"><span>Quantity lost</span><input name="loss_quantity" type="number" min="0.0001" step="any"></label><label class="field"><span>Unit</span><input name="loss_unit" maxlength="40"></label><label class="field"><span>Reason</span><input name="loss_reason" maxlength="1000"></label><label class="field"><span>Recorded at</span><input name="loss_recorded_at" type="datetime-local"></label></div></fieldset><label class="field"><span>Maturation observation</span><textarea name="maturation_observation" maxlength="2000"></textarea></label><label class="field"><span>Observation time</span><input name="maturation_observed_at" type="datetime-local"></label><label class="field"><span>Deviation, if any</span><textarea name="deviation_description" maxlength="2000"></textarea></label><label class="field"><span>Deviation time</span><input name="deviation_observed_at" type="datetime-local"></label><label class="field"><span>Corrective action, if any</span><textarea name="corrective_action" maxlength="2000"></textarea></label><label class="field"><span>Action recorded at</span><input name="corrective_action_recorded_at" type="datetime-local"></label></details>
+    ${custom?`<details><summary>Additional configured fields</summary>${custom}</details>`:''}<label class="field"><span>Batch status</span><select name="status"><option value="in_progress">In progress</option><option value="on_hold">On hold</option><option value="awaiting_review">Awaiting review</option></select></label><button class="btn primary" type="submit">Save makesheet</button></form>`;
 }
-function creameryBatchSection(batches,configs){
+function batchRevisionForm(batch){
+  const record=batch.record;
+  const measurements=record.measurements.map((item,index)=>`<label class="field"><span>${e(item.label)} · ${e(item.unit)}</span><input type="number" step="any" data-measurement-index="${index}" value="${e(item.value)}" required></label>`).join('');
+  return `<details><summary>Append a corrected batch version</summary><form class="creamery-batch-revision-form" data-batch="${e(batch.id)}" data-base-version="${e(batch.version)}" data-record="${e(JSON.stringify(record))}"><label class="field"><span>Correction reason</span><textarea name="correction_reason" maxlength="2000" required></textarea></label><div class="grid2"><label class="field"><span>Production date</span><input name="make_date" type="date" value="${e(record.make_date)}" required></label><label class="field"><span>Milk source</span><input name="milk_source" maxlength="300" value="${e(record.milk_source)}" required></label><label class="field"><span>Milk lot</span><input name="milk_lot" maxlength="200" value="${e(record.milk_lot||'')}"></label><label class="field"><span>Milk volume</span><input name="milk_quantity" type="number" min="0.001" step="any" value="${e(record.milk_quantity)}" required></label><label class="field"><span>Milk intake reference</span><input name="milk_intake_reference" maxlength="200" value="${e(record.milk_intake_reference)}" required></label><label class="field"><span>Ageing location</span><input name="ageing_location" maxlength="200" value="${e(record.ageing_location||'')}"></label><label class="field"><span>Actual yield</span><input name="yield_quantity" type="number" min="0" step="any" value="${e(record.yield?.quantity??'')}"></label><label class="field"><span>Yield unit</span><input name="yield_unit" maxlength="40" value="${e(record.yield?.unit||'')}"></label><label class="field"><span>Number of cheeses</span><input name="number_of_cheeses" type="number" min="0" step="1" value="${e(record.number_of_cheeses??'')}"></label><label class="field"><span>Batch status</span><select name="status">${['in_progress','on_hold','awaiting_review'].map(value=>opt(value,value.replaceAll('_',' '),record.status)).join('')}</select></label></div><fieldset><legend>Recorded measurements</legend>${measurements||'<p class="muted">This batch has no measurement values to correct.</p>'}</fieldset><button class="btn primary small" type="submit">Save corrected version</button></form></details>`;
+}
+function hydrateBatchCorrectionForms(){
+  document.querySelectorAll('.creamery-batch-revision-form').forEach(form=>{
+    const details=form.closest('details');
+    if(!details||!form.elements.record)return;
+    const record=JSON.parse(form.elements.record.value);
+    details.outerHTML=batchRevisionForm({id:form.dataset.batch,version:Number(form.dataset.baseVersion),record});
+  });
+}
+async function makesheetsView(){
+  const [batches,configs,templates]=await Promise.all([
+    api('/areas/creamery/batches'),api('/areas/creamery/batch-configuration'),api('/areas/creamery/makesheet-templates'),
+  ]);
+  S.makesheetTemplates=templates;
+  return `${heading('Makesheets & Batches','Creamery production records and recipe-specific process sheets.')}${creameryBatchSection(batches,configs,templates)}`;
+}
+function creameryBatchSection(batches,configs,templates){
   const config=configs[0]||null;
-  const configForm=isManager()?`<details class="card"><summary>Configure batch fields and stages</summary><p class="muted">Use only field and stage names supported by Daniel’s makesheet. This configuration does not define a recipe or production procedure.</p><form id="creamery-batch-config-form" data-base-version="${config?.version||0}">
-    <label class="field"><span>Additional fields (JSON list of {id,label,type,required})</span><textarea name="fields" required>${e(JSON.stringify(config?.fields||[],null,2))}</textarea></label>
-    <label class="field"><span>Processing stages (JSON list of {id,label})</span><textarea name="stages" required>${e(JSON.stringify(config?.stages||[],null,2))}</textarea></label>
-    <label class="field"><span>Change reason</span><textarea name="change_note" maxlength="2000" required></textarea></label>
-    <button class="btn primary" type="submit">Save new configuration version</button></form></details>`:'';
-  const records=batches.length?batches.map(batch=>`<article class="record-entry creamery-batch" id="batch-${e(batch.id)}"><h3>${e(batch.record.product)} · ${e(batch.batch_number)}</h3><p>${e(batch.record.make_date)} · ${e(batch.record.responsible_cheesemaker)} · ${e(batch.record.status)} · Version ${e(batch.version)}</p><p class="muted">Saved by ${e(batch.recorded_by)} at ${e(ukTime(batch.recorded_at))}</p><button class="btn small" type="button" data-action="creamery-batch-history" data-id="${e(batch.id)}">View versions and linked records</button><div class="batch-history-content"></div>
-    ${canWrite()?`<details><summary>Append a corrected batch version</summary><form class="creamery-batch-revision-form" data-batch="${e(batch.id)}" data-base-version="${e(batch.version)}"><label class="field"><span>Full revised record (JSON)</span><textarea name="record" required>${e(JSON.stringify(batch.record,null,2))}</textarea></label><button class="btn primary small" type="submit">Save new version</button></form></details>`:''}
-    <details><summary>Link a makesheet, SFBB or inspection record</summary><form class="creamery-batch-link-form" data-batch="${e(batch.id)}"><label class="field"><span>Link type</span><select name="link_type"><option value="makesheet">Makesheet</option><option value="sfbb_record">SFBB record</option><option value="inspection_record">Inspection record</option></select></label><label class="field"><span>Reference / description</span><input name="reference" maxlength="500" required></label><label class="field"><span>Linked record ID (required for SFBB records; optional for inspection records)</span><input name="linked_record_id" maxlength="200"></label><button class="btn small" type="submit">Add link</button></form></details></article>`).join(''):'<p class="muted">No batch records yet.</p>';
-  return `<section class="card creamery-batches"><h2>Makesheet-linked batch records</h2><p>Batch production records are separate from routine daily checks. Measurements and linked SFBB records are recorded once, with server timestamps and named authors.</p>${configForm}${canWrite()?batchDataForm(config):''}<h3>Existing batches</h3>${records}</section>`;
+  const templateForm=isManager()?`<details class="card"><summary>Create or revise a cheese recipe template</summary><form id="creamery-template-form"><input type="hidden" name="template_key"><input type="hidden" name="base_version" value="0"><div class="grid2"><label class="field"><span>Cheese type name</span><input name="cheese_name" maxlength="160" required></label><label class="field"><span>Milk type</span><input name="milk_type" maxlength="100" required></label><label class="field"><span>Cheese description</span><input name="cheese_description" maxlength="2000"></label><label class="field"><span>Texture</span><input name="texture" maxlength="100"></label><label class="field"><span>Flavor profile</span><input name="flavor_profile" maxlength="500"></label><label class="field"><span>Ageing minimum (days)</span><input name="aging_time_min" type="number" min="0" step="1"></label><label class="field"><span>Ageing maximum (days)</span><input name="aging_time_max" type="number" min="0" step="1"></label><label class="field"><span>Recipe name</span><input name="recipe_name" maxlength="160" required></label><label class="field"><span>Expected yield</span><input name="yield_amount" type="number" min="0" step="any"></label><label class="field"><span>Yield unit</span><input name="yield_unit" maxlength="40"></label><label class="field"><span>Difficulty (1 to 5)</span><input name="difficulty_level" type="number" min="1" max="5" step="1"></label><label class="field"><span>Estimated total time (minutes)</span><input name="total_time_minutes" type="number" min="0" step="1"></label></div><label class="field"><span>Recipe description</span><textarea name="recipe_description" maxlength="3000"></textarea></label><label class="field"><span>Recipe notes</span><textarea name="recipe_notes" maxlength="3000"></textarea></label><label class="field"><span>Ingredient specifications (JSON list)</span><textarea name="ingredients" required>[]</textarea></label><label class="field"><span>Process steps, actual targets and substeps (JSON list)</span><textarea name="process_steps" required>[]</textarea></label><button class="btn primary" type="submit">Save template version</button><button class="btn" type="button" data-action="template-form-reset">Clear template form</button></form></details>`:'';
+  const templateCards=templates.length?templates.map(template=>`<article class="record-entry recipe-template"><h3>${e(template.cheese_type.name)} · ${e(template.name)} <small>v${e(template.version)}</small></h3><p>${e(template.cheese_type.milk_type)} · ${e(template.recipe.description||'')}</p><p>Ingredients: ${template.ingredients.map(item=>`${e(item.name)} ${e(item.quantity)} ${e(item.unit)}${item.is_optional?' (optional)':''}`).join('; ')||'None listed'}</p><details><summary>Process stages</summary><ol>${template.process_steps.map(step=>`<li><strong>${e(step.title)}</strong>${step.description?` · ${e(step.description)}`:''}${step.temperature_target_celsius!==null?` · target ${e(step.temperature_target_celsius)} °C`:''}${step.ph_target!==null?` · target pH ${e(step.ph_target)}`:''}${step.substeps.length?`<ul>${step.substeps.map(substep=>`<li>${e(substep.description)}</li>`).join('')}</ul>`:''}</li>`).join('')}</ol></details>${isManager()?`<button class="btn small" data-action="template-revise" data-template="${e(JSON.stringify(template))}">Revise template</button>`:''}</article>`).join(''):'<p class="muted">No cheese recipe templates have been configured. An authorised manager must enter the approved makesheets before production can be recorded.</p>';
+  const records=batches.length?batches.map(batch=>{
+    const record=batch.record;
+    const template=batch.recipe_template||templates.find(item=>item.recipe_id===batch.recipe_template_id);
+    const stageName=id=>template?.process_steps.find(step=>step.step_id===id)?.title||'Production stage';
+    const latestReview=batch.latest_review;
+    return `<article class="record-entry creamery-batch" id="batch-${e(batch.id)}"><h3>${e(batch.cheese_type_name||record.product)} · ${e(batch.batch_number)}</h3><p>${e(record.make_date)} · ${e(record.status.replaceAll('_',' '))} · makesheet v${e(batch.version)}</p><p>Recipe: ${e(batch.recipe_name||'Not selected')} · Cheesemaker: ${e(record.responsible_cheesemaker)}</p><p>Milk: ${e(record.milk_source)} · lot ${e(record.milk_lot||record.milk_intake_reference)} · ${e(record.milk_quantity)} ${e(record.milk_unit)}</p><p>Recorded by ${e(batch.recorded_by)} · ${e(ukTime(batch.recorded_at))}</p><details><summary>Completed makesheet details</summary><h4>Actual additions</h4><ul>${record.additions.map(item=>`<li>${e(item.name)} · ${e(item.quantity)} ${e(item.unit)} · lot ${e(item.lot_number||'not recorded')} · ${e(ukTime(item.observed_at))}</li>`).join('')||'<li>None recorded</li>'}</ul><h4>Measurements</h4><ul>${record.measurements.map(item=>`<li>${e(item.label)} · ${e(item.value)} ${e(item.unit)} · ${e(ukTime(item.observed_at))}</li>`).join('')||'<li>None recorded</li>'}</ul><h4>Process stages</h4><ul>${record.processing_stages.map(item=>`<li>${e(stageName(item.stage_id))} · ${e(item.status.replaceAll('_',' '))} · ${e(item.notes||'')}</li>`).join('')||'<li>None recorded</li>'}</ul><p>Milk treatment: ${e(record.pasteurisation?.treatment||'Not recorded')} · Ageing location: ${e(record.ageing_location||'Not recorded')}</p><p>Yield: ${e(record.yield?`${record.yield.quantity} ${record.yield.unit}`:'Not recorded')} · Cheese count: ${e(record.number_of_cheeses??'Not recorded')}</p><p>Salting: ${record.salting.map(item=>`${e(item.method)} ${e(item.quantity)} ${e(item.unit)}`).join('; ')||'Not recorded'}</p><p>Rind treatments: ${record.rind_treatments?.map(item=>`${e(item.treatment)} · ${e(ukTime(item.observed_at))} · ${e(item.notes)}`).join('; ')||'Not recorded'}</p><p>Deviations: ${record.deviations.map(item=>e(item.description)).join('; ')||'None recorded'} · Corrective actions: ${record.corrective_actions.map(item=>e(item.action)).join('; ')||'None recorded'}</p></details><p class="${latestReview?.outcome==='requires_follow_up'?'warn':'muted'}">Manager review: ${e(latestReview?`${latestReview.outcome.replaceAll('_',' ')} · ${latestReview.reviewer_name} · ${ukTime(latestReview.created_at)}`:'Not reviewed')}</p><button class="btn small" data-action="generate-pdf" data-document-type="creamery_makesheet" data-source-record-id="${e(batch.id)}" data-source-version="${e(batch.version)}">Archive makesheet PDF</button><button class="btn small" data-action="creamery-batch-history" data-id="${e(batch.id)}">Version and review history</button><div class="batch-history-content"></div>${canWrite()?`<details><summary>Append a corrected batch version</summary><form class="creamery-batch-revision-form" data-batch="${e(batch.id)}" data-base-version="${e(batch.version)}"><label class="field"><span>Correction reason</span><textarea name="correction_reason" maxlength="2000" required></textarea></label><label class="field"><span>Corrected makesheet data (JSON)</span><textarea name="record" required>${e(JSON.stringify(record,null,2))}</textarea></label><button class="btn primary small" type="submit">Save corrected version</button></form></details>`:''}${isManager()?`<form class="creamery-batch-review-form" data-batch="${e(batch.id)}"><label class="field"><span>Manager outcome</span><select name="outcome"><option value="reviewed">Reviewed</option><option value="requires_follow_up">Requires follow-up</option></select></label><label class="field"><span>Review comments</span><textarea name="comments" maxlength="4000" required></textarea></label><button class="btn primary" type="submit">Record manager review</button></form>`:''}</article>`;
+  }).join(''):'<p class="muted">No batch makesheets recorded.</p>';
+  const configForm=isManager()?`<details><summary>Additional field configuration · version ${e(config?.version||0)}</summary><form id="creamery-batch-config-form" data-base-version="${config?.version||0}"><label class="field"><span>Additional fields (JSON list)</span><textarea name="fields" required>${e(JSON.stringify(config?.fields||[],null,2))}</textarea></label><label class="field"><span>Additional stages (JSON list)</span><textarea name="stages" required>${e(JSON.stringify(config?.stages||[],null,2))}</textarea></label><label class="field"><span>Change reason</span><textarea name="change_note" maxlength="2000" required></textarea></label><button class="btn primary" type="submit">Save additional fields</button></form></details>`:'';
+  return `<section class="creamery-makesheets"><h2>Makesheets & Batches</h2>${templateForm}<section class="card"><h3>Cheese recipe templates</h3>${templateCards}</section>${canWrite()?(templates.length?batchDataForm(config,templates):'') : ''}${configForm}<section class="card"><h3>Recorded batches</h3>${records}</section></section>`;
 }
-function batchPayload(form,config){
+function batchPayload(form,config,templates){
   const parse=(name)=>{try{return JSON.parse(form.elements[name].value);}catch(error){if(error instanceof SyntaxError)throw new Error(`${name.replaceAll('_',' ')} must be valid JSON.`);throw error;}};
   const dateTime=(value)=>value?new Date(value).toISOString():null;
   const custom_fields={};
@@ -125,6 +144,8 @@ function batchPayload(form,config){
     if(!input)continue;
     custom_fields[field.id]=input.value===''?null:['number','temperature','ph'].includes(field.type)?input.valueAsNumber:field.type==='datetime'&&input.value?dateTime(input.value):input.value;
   }
+  const selectedTemplate=templates.find(item=>item.recipe_id===form.elements.recipe_template_id.value);
+  if(!selectedTemplate)throw new Error('Choose an active cheese recipe template.');
   const processing_stages=[...form.querySelectorAll('.batch-stage')].map(stage=>({
     stage_id:stage.querySelector('[name="stage-id"]').value,
     status:stage.querySelector('[name="stage-status"]').value,
@@ -132,19 +153,73 @@ function batchPayload(form,config){
     started_at:dateTime(stage.querySelector('[name="stage-start"]').value),
     completed_at:dateTime(stage.querySelector('[name="stage-end"]').value),
   }));
+  const measurements=[];
+  for(const [index,stage] of [...form.querySelectorAll('.batch-stage')].entries()){
+    const templateStep=selectedTemplate.process_steps[index];
+    const temperature=stage.querySelector('[name="actual-temperature"]');
+    const temperatureTime=stage.querySelector('[name="temperature-observed-at"]');
+    if(temperature?.value!==''){
+      if(!temperatureTime.value)throw new Error(`Enter the observation time for ${templateStep.title} temperature.`);
+      measurements.push({kind:'temperature',label:templateStep.title+' temperature',value:temperature.valueAsNumber,unit:'C',observed_at:dateTime(temperatureTime.value)});
+    }
+    const ph=stage.querySelector('[name="actual-ph"]');
+    const phTime=stage.querySelector('[name="ph-observed-at"]');
+    if(ph?.value!==''){
+      if(!phTime.value)throw new Error(`Enter the observation time for ${templateStep.title} pH.`);
+      measurements.push({kind:'ph',label:templateStep.title+' pH',value:ph.valueAsNumber,unit:'pH',observed_at:dateTime(phTime.value)});
+    }
+  }
+  const additions=[...form.querySelectorAll('.batch-ingredient')].flatMap(row=>{
+    const include=row.dataset.optional!=='true'||row.querySelector('[data-use-ingredient]').checked;
+    if(!include)return [];
+    const timestamp=row.querySelector('[data-actual-time]').value;
+    if(!timestamp)throw new Error(`Enter the actual addition time for ${row.dataset.name}.`);
+    return [{name:row.dataset.name,category:row.dataset.category,quantity:row.querySelector('[data-actual-quantity]').valueAsNumber,unit:row.dataset.unit,lot_number:row.querySelector('[data-actual-lot]').value,observed_at:dateTime(timestamp)}];
+  });
+  const treatment=form.elements.treatment.value.trim();
+  const treatmentValues=[form.elements.treatment_temperature.value,form.elements.treatment_started.value,form.elements.treatment_completed.value,form.elements.treatment_notes.value].some(Boolean);
+  const pasteurisation=treatment||treatmentValues?{treatment:treatment||'Not specified',actual_temperature_c:form.elements.treatment_temperature.value===''?null:form.elements.treatment_temperature.valueAsNumber,started_at:dateTime(form.elements.treatment_started.value),completed_at:dateTime(form.elements.treatment_completed.value),notes:form.elements.treatment_notes.value}:null;
+  const optionalEntry=(values,error)=>{
+    if(!values.some(Boolean))return [];
+    if(values.some(value=>!value))throw new Error(error);
+    return [values];
+  };
+  const salting=optionalEntry([
+    form.elements.salting_method.value.trim(),form.elements.salting_quantity.value,
+    form.elements.salting_unit.value.trim(),form.elements.salting_observed_at.value,
+  ],'Complete each salting field when recording salt.').map(([method,quantity,unit,observed_at])=>({method,quantity:Number(quantity),unit,observed_at:dateTime(observed_at)}));
+  const batch_losses=optionalEntry([
+    form.elements.loss_quantity.value,form.elements.loss_unit.value.trim(),
+    form.elements.loss_reason.value.trim(),form.elements.loss_recorded_at.value,
+  ],'Complete each batch-loss field when recording a loss.').map(([quantity,unit,reason,recorded_at])=>({quantity:Number(quantity),unit,reason,recorded_at:dateTime(recorded_at)}));
+  const maturation_observations=optionalEntry([
+    form.elements.maturation_observation.value.trim(),form.elements.maturation_observed_at.value,
+  ],'Enter the observation time for the maturation note.').map(([observation,observed_at])=>({observation,observed_at:dateTime(observed_at)}));
+  const deviations=optionalEntry([
+    form.elements.deviation_description.value.trim(),form.elements.deviation_observed_at.value,
+  ],'Enter the time for the deviation.').map(([description,observed_at])=>({description,observed_at:dateTime(observed_at)}));
+  const corrective_actions=optionalEntry([
+    form.elements.corrective_action.value.trim(),form.elements.corrective_action_recorded_at.value,
+  ],'Enter when the corrective action was recorded.').map(([action,recorded_at])=>({action,recorded_at:dateTime(recorded_at)}));
+  const rind_treatments=optionalEntry([
+    form.elements.rind_treatment.value.trim(),form.elements.rind_treatment_time.value,form.elements.rind_treatment_notes.value.trim(),
+  ],'Complete each rind-treatment field or leave them all blank.').map(([treatment,observed_at,notes])=>({treatment,observed_at:dateTime(observed_at),notes}));
   const quantity=form.elements.yield_quantity.value;
   return {
+    recipe_template_id:form.elements.recipe_template_id.value,
     batch_number:form.elements.batch_number.value,product:form.elements.product.value,make_date:form.elements.make_date.value,
     responsible_cheesemaker:form.elements.responsible_cheesemaker.value,milk_source:form.elements.milk_source.value,
-    milk_quantity:form.elements.milk_quantity.valueAsNumber,milk_unit:form.elements.milk_unit.value,
-    milk_intake_reference:form.elements.milk_intake_reference.value,measurements:parse('measurements'),additions:parse('additions'),
-    processing_stages,salting:parse('salting'),yield:quantity===''?null:{quantity:Number(quantity),unit:form.elements.yield_unit.value},
-    maturation_observations:parse('maturation_observations'),deviations:parse('deviations'),corrective_actions:parse('corrective_actions'),
+    milk_quantity:form.elements.milk_quantity.valueAsNumber,milk_unit:form.elements.milk_unit.value,milk_lot:form.elements.milk_lot.value,
+    milk_intake_reference:form.elements.milk_intake_reference.value,pasteurisation,measurements,additions,
+    processing_stages,salting,yield:quantity===''?null:{quantity:Number(quantity),unit:form.elements.yield_unit.value},
+    number_of_cheeses:form.elements.number_of_cheeses.value===''?null:Number(form.elements.number_of_cheeses.value),
+    ageing_location:form.elements.ageing_location.value,batch_losses,
+    rind_treatments,maturation_observations,deviations,corrective_actions,
     status:form.elements.status.value,custom_fields,makesheet_reference:form.elements.makesheet_reference.value,
   };
 }
 function batchHistoryHtml(detail){
-  return `<section class="batch-history"><h4>Recorded versions</h4>${detail.versions.map(version=>`<article class="record-entry"><strong>Version ${e(version.version)}</strong> · ${e(ukTime(version.recorded_at))} · ${e(version.recorded_by)}<pre>${e(JSON.stringify(version.record,null,2))}</pre></article>`).join('')}<h4>Linked records</h4>${detail.links.length?`<ul>${detail.links.map(link=>`<li>${e(link.link_type)} · ${e(link.reference)} · ${e(link.linked_by_name)} · ${e(ukTime(link.linked_at))}</li>`).join('')}</ul>`:'<p>No linked records yet.</p>'}</section>`;
+  return `<section class="batch-history"><h4>Recorded versions</h4>${detail.versions.map(version=>`<article class="record-entry"><strong>Version ${e(version.version)}</strong> · ${e(ukTime(version.recorded_at))} · ${e(version.recorded_by_name)}${version.recipe_name?` · ${e(version.recipe_name)}`:''}${version.correction_reason?`<p>Correction reason: ${e(version.correction_reason)}</p>`:''}<p>${e(version.record.product)} · ${e(version.record.status.replaceAll('_',' '))} · Milk lot ${e(version.record.milk_lot||version.record.milk_intake_reference)}</p></article>`).join('')}<h4>Manager reviews</h4>${detail.reviews.map(review=>`<p>${e(review.outcome.replaceAll('_',' '))} · ${e(review.reviewer_name)} · ${e(ukTime(review.created_at))} · ${e(review.comments)}</p>`).join('')||'<p>No manager reviews recorded.</p>'}<h4>Linked records</h4>${detail.links.length?`<ul>${detail.links.map(link=>`<li>${e(link.link_type)} · ${e(link.reference)} · ${e(link.linked_by_name)} · ${e(ukTime(link.linked_at))}</li>`).join('')}</ul>`:'<p>No linked records yet.</p>'}</section>`;
 }
 async function legacyTodayView(area) {
   const today=ukToday();
@@ -152,7 +227,7 @@ async function legacyTodayView(area) {
   const checklist=(kind,versions)=>checklistCard(kind,versions,records);
   S.diaryRecords=records;
   S.diaryTemperatureSlots=[];
-  let temperatureHtml='',creameryHtml='';
+  let temperatureHtml='';
   if(area==='bistro-boh'){
     const [slots,equipment]=await Promise.all([
       api('/areas/bistro-boh/temperature-slots'),
@@ -165,20 +240,13 @@ async function legacyTodayView(area) {
     S.diaryLastTemperatures=Object.fromEntries(readings);
     temperatureHtml=bistroTemperatureTable(slots,equipment,records,S.diaryLastTemperatures);
   }
-  if(area==='creamery'){
-    const [batches,configs]=await Promise.all([
-      api('/areas/creamery/batches'),
-      api('/areas/creamery/batch-configuration'),
-    ]);
-    creameryHtml=creameryBatchSection(batches,configs);
-  }
   const weekday=new Date(today+'T12:00:00Z').getUTCDay();
   const closedByWeekday=schedule.closed_weekdays.includes((weekday+6)%7);
   const closedPeriod=schedule.closure_periods?.find(p=>p.active&&p.start_day<=today&&p.end_day>=today);
   const closed=closedByWeekday||schedule.holidays.includes(today)||Boolean(closedPeriod);
   const reopenYesterday=closedPeriod?false:false;
   const closureBanner=closed?`<section class="card warn"><h2>Closed</h2><p>${e(closedPeriod?.reason||'Area closure')}</p><p>Routine checks are not overdue while the area is closed. Approved monitoring remains mandatory where equipment or food is in use.</p></section>`:'';
-  return `${heading('Today',`UK date: ${today}`)}${closureBanner}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div>${temperatureHtml}${creameryHtml}<section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">UK deadlines and completion status. A closed area cannot accept task completions.</p>${tasks.length?tasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK ${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete task</button>`:''}</article>`).join(''):'<p>No tasks due today.</p>'}</section>`;
+  return `${heading('Today',`UK date: ${today}`)}${closureBanner}<div class="grid2">${checklist('opening',opening)}${checklist('closing',closing)}</div>${temperatureHtml}<section class="card spaced-top"><h2>Assigned task list</h2><p class="muted">UK deadlines and completion status. A closed area cannot accept task completions.</p>${tasks.length?tasks.map(t=>`<article class="record-entry"><strong>${e(t.title)}</strong> · ${e(t.status)} · ${e(t.deadline||'No deadline')} UK ${canWrite()&&!['COMPLETE','CLOSED'].includes(t.status)?`<button class="btn small" data-action="task-complete" data-id="${e(t.id)}">Complete task</button>`:''}</article>`).join(''):'<p>No tasks due today.</p>'}</section>`;
 }
 const adminScreens=[
   ['checklists','Safe methods & checklists'],['incidents','Incidents'],['weekly-reviews','Weekly reviews'],['approvals','Safety approvals'],
@@ -643,6 +711,7 @@ async function render(){
     else if(S.screen==='admin'&&isManager()) html=administrationView();
     else if(S.screen==='weekly-reviews'&&(isManager()||S.user.demo_read_only)) html=await weeklyReviewView(area);
     else if(S.screen==='licensing'&&area==='bistro-foh') html=await licensingView();
+    else if(S.screen==='makesheets'&&area==='creamery') html=await makesheetsView();
     else if(S.screen==='overall-officers'&&S.user.role==='admin') html=await overallOfficersView();
     else if(S.screen==='checklists') html=await checklistView(area);
     else if(S.screen==='record') html=await recordView(area);
@@ -659,7 +728,7 @@ async function render(){
     else if(S.screen==='task-complete'&&canWrite()) html=await taskCompletionView(area);
     else if(S.screen==='records'||S.screen==='report') html=await recordsView(area,true);
     else html=areasView();
-    if(gen===S.generation && area===S.area && S.user){$('#view').innerHTML=html;if(S.screen==='licensing')document.querySelectorAll('#licensing-config-form input[type="number"]').forEach(input=>{input.min='0';const label=input.closest('label')?.querySelector('span');if(label&&!label.textContent.includes('0 = not configured'))label.textContent+=' (0 = not configured)';});addDictationControls();}
+    if(gen===S.generation && area===S.area && S.user){$('#view').innerHTML=html;if(S.screen==='licensing')document.querySelectorAll('#licensing-config-form input[type="number"]').forEach(input=>{input.min='0';const label=input.closest('label')?.querySelector('span');if(label&&!label.textContent.includes('0 = not configured'))label.textContent+=' (0 = not configured)';});if(S.screen==='makesheets')hydrateBatchCorrectionForms();addDictationControls();}
   }catch(err){if(gen===S.generation && S.user) $('#view').innerHTML=`<section class="card"><h1>Unable to load</h1><p class="bad-t">${e(err.message)}</p><button class="btn" data-action="refresh">Try again</button></section>`;message(err.message,true);}
 }
 function questionSummary(q){return `<li>${e(q.text)} ${q.active?'':'<strong>(inactive)</strong>'} · ${e(q.recurrence)}${q.mandatory?' · mandatory':''}${q.temperature?' · temperature':''}${q.temperature_period?` · linked ${e(q.temperature_period)} BOH readings`:''}${q.safety_critical?' · safety-critical':''}${q.note?' · note required':''}${q.photo?' · photo required':''}${q.instructions?`<br><small>${e(q.instructions)}</small>`:''}${q.temperature||q.min!=null||q.max!=null?`<br><small>Limits: ${q.min==null?'—':e(q.min)} to ${q.max==null?'—':e(q.max)} °C</small>`:''}</li>`;}
@@ -1083,6 +1152,36 @@ async function selectArea(area){
 }
 async function action(button){
   const what=button.dataset.action;
+  if(what==='template-revise'){
+    const template=JSON.parse(button.dataset.template);
+    const form=$('#creamery-template-form');
+    form.elements.template_key.value=template.template_key;
+    form.elements.base_version.value=template.version;
+    form.elements.cheese_name.value=template.cheese_type.name;
+    form.elements.cheese_description.value=template.cheese_type.description;
+    form.elements.milk_type.value=template.cheese_type.milk_type;
+    form.elements.texture.value=template.cheese_type.texture;
+    form.elements.flavor_profile.value=template.cheese_type.flavor_profile;
+    form.elements.aging_time_min.value=template.cheese_type.aging_time_min??'';
+    form.elements.aging_time_max.value=template.cheese_type.aging_time_max??'';
+    form.elements.recipe_name.value=template.name;
+    form.elements.recipe_description.value=template.description;
+    form.elements.yield_amount.value=template.yield_amount??'';
+    form.elements.yield_unit.value=template.yield_unit;
+    form.elements.difficulty_level.value=template.difficulty_level??'';
+    form.elements.total_time_minutes.value=template.total_time_minutes??'';
+    form.elements.recipe_notes.value=template.notes;
+    form.elements.ingredients.value=JSON.stringify(template.ingredients.map(item=>({name:item.name,category:item.category,unit:item.unit,quantity:item.quantity,preparation_notes:item.preparation_notes,optional:Boolean(item.is_optional),substitution_notes:item.substitution_notes})),null,2);
+    form.elements.process_steps.value=JSON.stringify(template.process_steps.map(item=>({title:item.title,description:item.description,estimated_time_minutes:item.estimated_time_minutes,temperature_target_celsius:item.temperature_target_celsius,temperature_tolerance:item.temperature_tolerance,humidity_target_percent:item.humidity_target_percent,humidity_tolerance:item.humidity_tolerance,ph_target:item.ph_target,ph_tolerance:item.ph_tolerance,substeps:item.substeps.map(step=>step.description)})),null,2);
+    const details=form.closest('details');details.open=true;form.scrollIntoView({behavior:'smooth',block:'start'});
+    return;
+  }
+  if(what==='template-form-reset'){
+    $('#creamery-template-form').reset();
+    $('#creamery-template-form').elements.template_key.value='';
+    $('#creamery-template-form').elements.base_version.value='0';
+    return;
+  }
   if(what==='creamery-batch-history'){
     const detail=await api(`/areas/creamery/batches/${encodeURIComponent(button.dataset.id)}`);
     const target=button.closest('.creamery-batch')?.querySelector('.batch-history-content');
@@ -1113,6 +1212,8 @@ async function action(button){
       document_type:button.dataset.documentType||'inspection_record',
       period_start:button.dataset.periodStart||S.from,
       period_end:button.dataset.periodEnd||S.to,
+      source_record_id:button.dataset.sourceRecordId||undefined,
+      source_version:button.dataset.sourceVersion?Number(button.dataset.sourceVersion):undefined,
     });
     await render();
     message(`PDF archived with SHA-256 ${saved.sha256}.`);
@@ -1235,6 +1336,23 @@ document.addEventListener('change',event=>{
       const sale=event.target.form.elements.sale_outcome;
       sale.querySelector('[value="completed"]').disabled=sale.value==='refused'&&event.target.form.elements.challenge_outcome.value==='failed';
     }
+  }
+  if(event.target.matches('#batch-recipe-template')){
+    const template=S.makesheetTemplates.find(item=>item.recipe_id===event.target.value);
+    if(template){
+      event.target.form.elements.product.value=template.name;
+      $('#batch-template-ingredients').innerHTML=templateIngredientFields(template);
+      $('#batch-template-steps').innerHTML=templateStageFields(template);
+    }
+  }
+  if(event.target.matches('.batch-stage [name="stage-status"]')){
+    const recorded=event.target.value==='recorded';
+    for(const field of event.target.closest('.batch-stage').querySelectorAll('[name="actual-temperature"],[name="temperature-observed-at"],[name="actual-ph"],[name="ph-observed-at"]'))field.required=recorded;
+  }
+  if(event.target.matches('.batch-ingredient [data-use-ingredient]')){
+    const row=event.target.closest('.batch-ingredient');
+    row.querySelector('.batch-ingredient-fields').hidden=!event.target.checked;
+    row.querySelectorAll('.batch-ingredient-fields input').forEach(input=>{input.disabled=!event.target.checked;input.required=event.target.checked;});
   }
   updateDiaryExceptionFields(event.target);
   if(event.target.id==='area-select'){
@@ -1399,18 +1517,37 @@ document.addEventListener('submit',async event=>{
         history.replaceState(null,'',location.pathname);
       }
       await render();message('Signed in to the central development server.');
+    }else if(form.id==='creamery-template-form'){
+      const parse=name=>{try{return JSON.parse(form.elements[name].value);}catch(error){if(error instanceof SyntaxError)throw new Error(`${name.replaceAll('_',' ')} must be valid JSON.`);throw error;}};
+      const num=name=>form.elements[name].value===''?null:Number(form.elements[name].value);
+      const saved=await api('/areas/creamery/makesheet-templates','POST',{
+        template_key:form.elements.template_key.value||null,base_version:Number(form.elements.base_version.value),
+        cheese_type:{name:form.elements.cheese_name.value,description:form.elements.cheese_description.value,milk_type:form.elements.milk_type.value,texture:form.elements.texture.value,flavor_profile:form.elements.flavor_profile.value,aging_time_min:num('aging_time_min'),aging_time_max:num('aging_time_max')},
+        recipe:{name:form.elements.recipe_name.value,description:form.elements.recipe_description.value,yield_amount:num('yield_amount'),yield_unit:form.elements.yield_unit.value,difficulty_level:num('difficulty_level'),total_time_minutes:num('total_time_minutes'),notes:form.elements.recipe_notes.value},
+        ingredients:parse('ingredients'),process_steps:parse('process_steps'),
+      });
+      await render();message(`Recipe template v${saved.version} saved.`);
     }else if(form.id==='creamery-batch-config-form'){
       const parse=name=>{try{return JSON.parse(form.elements[name].value);}catch(error){if(error instanceof SyntaxError)throw new Error(`${name} must be valid JSON.`);throw error;}};
       const out=await api('/areas/creamery/batch-configuration','POST',{base_version:Number(form.dataset.baseVersion),fields:parse('fields'),stages:parse('stages'),change_note:form.elements.change_note.value});
       await render();message(`Batch configuration version ${out.version} saved.`);
     }else if(form.id==='creamery-batch-form'){
       const configs=await api('/areas/creamery/batch-configuration');
-      const saved=await api('/areas/creamery/batches','POST',batchPayload(form,configs[0]||null));
+      const saved=await api('/areas/creamery/batches','POST',batchPayload(form,configs[0]||null,S.makesheetTemplates));
       await render();message(`Batch record saved as version ${saved.version}.`);
+    }else if(form.classList.contains('creamery-batch-review-form')){
+      await api(`/areas/creamery/batches/${encodeURIComponent(form.dataset.batch)}/reviews`,'POST',{outcome:form.elements.outcome.value,comments:form.elements.comments.value});
+      await render();message('Manager review appended to the makesheet history.');
     }else if(form.classList.contains('creamery-batch-revision-form')){
-      let record;
-      try{record=JSON.parse(form.elements.record.value);}catch(error){if(error instanceof SyntaxError)throw new Error('Revised batch record must be valid JSON.');throw error;}
-      const saved=await api(`/areas/creamery/batches/${encodeURIComponent(form.dataset.batch)}/versions`,'POST',{base_version:Number(form.dataset.baseVersion),record});
+      const record=JSON.parse(form.dataset.record);
+      record.make_date=form.elements.make_date.value;record.milk_source=form.elements.milk_source.value;
+      record.milk_lot=form.elements.milk_lot.value;record.milk_quantity=form.elements.milk_quantity.valueAsNumber;
+      record.milk_intake_reference=form.elements.milk_intake_reference.value;record.ageing_location=form.elements.ageing_location.value;
+      record.yield=form.elements.yield_quantity.value===''?null:{quantity:form.elements.yield_quantity.valueAsNumber,unit:form.elements.yield_unit.value};
+      record.number_of_cheeses=form.elements.number_of_cheeses.value===''?null:Number(form.elements.number_of_cheeses.value);
+      record.status=form.elements.status.value;
+      form.querySelectorAll('[data-measurement-index]').forEach(input=>{record.measurements[Number(input.dataset.measurementIndex)].value=input.valueAsNumber;});
+      const saved=await api(`/areas/creamery/batches/${encodeURIComponent(form.dataset.batch)}/versions`,'POST',{base_version:Number(form.dataset.baseVersion),record,correction_reason:form.elements.correction_reason.value});
       await render();message(`Batch record version ${saved.version} saved.`);
     }else if(form.classList.contains('creamery-batch-link-form')){
       await api(`/areas/creamery/batches/${encodeURIComponent(form.dataset.batch)}/links`,'POST',{link_type:form.elements.link_type.value,reference:form.elements.reference.value,linked_record_id:form.elements.linked_record_id.value||null});

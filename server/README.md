@@ -254,6 +254,47 @@ versions and completed records. The Deli temperature selector may start with
 the latest valid reading for that same equipment, but always requires a fresh
 thermometer confirmation; prefilled values are never submitted automatically.
 
+## V2-H Creamery makesheets
+
+The Creamery has a separate **Makesheets & Batches** screen. Authorised
+managers enter one immutable recipe/process template version per cheese type;
+staff select that template when starting a batch. Template ingredients require
+actual quantities, supplier lots and observation times. Completed process steps
+with configured temperature or pH targets require matching actual readings;
+out-of-tolerance values require a deviation and corrective action. Milk lots,
+treatment, production measurements, stage times, salting, losses, yield,
+cheese count, ageing location, rind treatment, maturation notes and manager
+reviews are preserved in append-only batch versions/events. Corrections require
+a reason and never overwrite earlier values. A completed makesheet PDF is
+generated from a selected source version and stored in the existing private
+Inspection Folder. Templates start empty; no recipe or production measurement
+is seeded.
+
+The relational recipe/ingredient/process model was adapted from the MIT
+licensed [CheeseForge DB](https://github.com/EmmanuelsOnIT/cheese-forge-db),
+revision `0381a89d7a69e4751e512e5758bbc62b7d93f40f`. Only cheese types,
+ingredients, recipes, recipe ingredients, process templates, steps and substeps
+were adapted with prefixed tables, Hub user keys, stricter checks, immutable
+versions and triggers. Its users, roles, equipment, sample database, sensor,
+sharing and notification structures were not imported. Attribution and the
+license are in `server/vendor/`.
+
+The MIT licensed TypeScript [cheese-log](https://github.com/AdametherzLab/cheese-log)
+revision `725b51f4431973175d73507b74a4d71e0226be37` was reviewed but not
+imported: its file-based store overwrites/deletes JSON batches and does not fit
+this app's Flask/SQLite append-only audit model. Review notes are in
+`server/vendor/README.md`.
+
+The application-side Marlon/Louisa demo identities remain distinct, fictional,
+temporary and read-only, with direct backend restrictions and individual
+revocation. There is no approved independent HTTPS host, persistent private
+database volume, or hosting-account permission in this development
+environment, so no externally usable link or credentials can be issued.
+Create a separate isolated demo on an authorised private HTTPS host first;
+Daniel can then retrieve the owner-only `credentials.json` and deliver each
+person's credential through a separate approved secure channel. Never use the
+operational practice database or expose a Codespace port.
+
 ## V2 accountability reviews
 
 The central development server separates accountability into three levels:

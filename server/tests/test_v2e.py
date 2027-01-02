@@ -1,4 +1,6 @@
 import json
+import hashlib
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -507,14 +509,14 @@ def test_creamery_batch_versions_configuration_links_and_roles(ctx):
     updated = client.post(
         f'/api/areas/creamery/batches/{batch_id}/versions',
         headers=headers(staff_token),
-        json={'base_version': 1, 'record': revision},
+        json={'base_version': 1, 'record': revision, 'correction_reason': 'Synthetic test correction'},
     )
     assert updated.status_code == 201
     assert updated.json['version'] == 2
     assert client.post(
         f'/api/areas/creamery/batches/{batch_id}/versions',
         headers=headers(staff_token),
-        json={'base_version': 1, 'record': revision},
+        json={'base_version': 1, 'record': revision, 'correction_reason': 'Synthetic test correction'},
     ).status_code == 409
     assert client.get('/api/areas/creamery/batches', headers=headers(staff_token)).json[0]['version'] == 2
 
@@ -528,3 +530,148 @@ def test_creamery_batch_versions_configuration_links_and_roles(ctx):
             pass
         else:
             raise AssertionError('Batch version updates must be blocked')
+
+
+def test_creamery_recipe_template_versions_traceability_review_and_pdf(ctx, tmp_path, monkeypatch):
+    client = ctx['client']
+    admin = ctx['admin']
+    staff_password = 'synthetic-v2h-creamery-staff-password'
+    created_staff = client.post('/api/users', headers=headers(admin), json={
+        'email': 'v2h-creamery-staff@example.test', 'display_name': 'Synthetic V2-H cheesemaker',
+        'role': 'staff', 'password': staff_password, 'areas': ['creamery'],
+    })
+    assert created_staff.status_code == 201
+    staff = client.post('/api/login', json={
+        'email': 'v2h-creamery-staff@example.test', 'password': staff_password,
+    }).json['token']
+    assert client.get('/api/areas/bistro-foh/makesheet-templates', headers=headers(admin)).status_code == 404
+    assert client.get('/api/areas/creamery/makesheet-templates', headers=headers(staff)).json == []
+
+    def save_template(name, milk_type, recipe_name, key=None, version=0, notes='Synthetic recipe template'):
+        response = client.post('/api/areas/creamery/makesheet-templates', headers=headers(admin), json={
+            'template_key': key, 'base_version': version,
+            'cheese_type': {
+                'name': name, 'description': 'Synthetic cheese type for tests', 'milk_type': milk_type,
+                'texture': 'Synthetic', 'flavor_profile': 'Synthetic', 'aging_time_min': 7, 'aging_time_max': 30,
+            },
+            'recipe': {
+                'name': recipe_name, 'description': 'Fictional test recipe', 'yield_amount': 2,
+                'yield_unit': 'kg', 'difficulty_level': 2, 'total_time_minutes': 90, 'notes': notes,
+            },
+            'ingredients': [{
+                'name': 'Synthetic starter culture', 'category': 'culture', 'unit': 'g', 'quantity': 1.5,
+                'preparation_notes': '', 'optional': False, 'substitution_notes': '',
+            }],
+            'process_steps': [{
+                'title': 'Fictional vat stage', 'description': 'Synthetic operation for test only',
+                'estimated_time_minutes': 25, 'temperature_target_celsius': 31.5,
+                'temperature_tolerance': 0.5, 'humidity_target_percent': None, 'humidity_tolerance': None,
+                'ph_target': 6.4, 'ph_tolerance': 0.1, 'substeps': ['Synthetic substep'],
+            }],
+        })
+        assert response.status_code == 201, response.json
+        return response.json
+
+    template = save_template('Synthetic curd cheese', 'Synthetic goat milk', 'Synthetic curd recipe')
+    other = save_template('Synthetic pressed cheese', 'Synthetic cow milk', 'Synthetic pressed recipe')
+    same_type_recipe = save_template('Synthetic curd cheese', 'Synthetic goat milk', 'Synthetic second curd recipe')
+    assert template['recipe_id'] != other['recipe_id']
+    assert template['cheese_type_id'] == same_type_recipe['cheese_type_id']
+    assert template['cheese_type']['name'] == 'Synthetic curd cheese'
+    assert template['ingredients'][0]['name'] == 'Synthetic starter culture'
+    assert template['process_steps'][0]['substeps'][0]['description'] == 'Synthetic substep'
+
+    observed_at = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    record = {
+        'batch_number': 'SYNTH-V2H-001', 'product': template['name'], 'make_date': '2027-01-02',
+        'responsible_cheesemaker': 'Synthetic V2-H cheesemaker', 'milk_source': 'Synthetic farm source',
+        'milk_quantity': 18.0, 'milk_unit': 'L', 'milk_intake_reference': 'SYNTH-INTAKE-001',
+        'milk_lot': 'SYNTH-MILK-LOT-001',
+        'pasteurisation': {'treatment': 'Synthetic heat treatment', 'actual_temperature_c': 63.0,
+                           'started_at': observed_at, 'completed_at': observed_at, 'notes': 'Synthetic test only'},
+        'measurements': [
+            {'kind': 'temperature', 'label': 'Fictional vat stage temperature', 'value': 31.4, 'unit': 'C', 'observed_at': observed_at},
+            {'kind': 'ph', 'label': 'Fictional vat stage pH', 'value': 6.35, 'unit': 'pH', 'observed_at': observed_at},
+        ],
+        'additions': [{'name': 'Synthetic starter culture', 'quantity': 1.5, 'unit': 'g',
+                       'observed_at': observed_at, 'lot_number': 'SYNTH-CULTURE-LOT-001', 'category': 'culture'}],
+        'processing_stages': [{'stage_id': template['process_steps'][0]['step_id'], 'status': 'recorded',
+                                'notes': 'Synthetic actual stage note', 'started_at': observed_at, 'completed_at': observed_at}],
+        'salting': [], 'yield': {'quantity': 1.2, 'unit': 'kg'}, 'number_of_cheeses': 3,
+        'batch_losses': [{'quantity': 0.1, 'unit': 'kg', 'reason': 'Synthetic loss entry', 'recorded_at': observed_at}],
+        'ageing_location': 'Synthetic ageing room A',
+        'rind_treatments': [{'treatment': 'Synthetic rind treatment', 'observed_at': observed_at, 'notes': 'Synthetic test only'}],
+        'maturation_observations': [{'observed_at': observed_at, 'observation': 'Synthetic maturation note'}],
+        'deviations': [{'observed_at': observed_at, 'description': 'Synthetic deviation'}],
+        'corrective_actions': [{'recorded_at': observed_at, 'action': 'Synthetic corrective action'}],
+        'status': 'awaiting_review', 'custom_fields': {}, 'makesheet_reference': 'Synthetic source sheet reference',
+    }
+    missing_reading = json.loads(json.dumps(record))
+    missing_reading['measurements'] = [item for item in missing_reading['measurements'] if item['kind'] != 'temperature']
+    assert client.post('/api/areas/creamery/batches', headers=headers(staff), json={
+        **missing_reading, 'recipe_template_id': template['recipe_id'],
+    }).status_code == 400
+    out_of_tolerance = json.loads(json.dumps(record))
+    out_of_tolerance['measurements'][0]['value'] = 35.0
+    out_of_tolerance['deviations'] = []
+    out_of_tolerance['corrective_actions'] = []
+    assert client.post('/api/areas/creamery/batches', headers=headers(staff), json={
+        **out_of_tolerance, 'recipe_template_id': template['recipe_id'],
+    }).status_code == 400
+    missing_lot = json.loads(json.dumps(record))
+    missing_lot['additions'][0]['lot_number'] = ''
+    assert client.post('/api/areas/creamery/batches', headers=headers(staff), json={
+        **missing_lot, 'recipe_template_id': template['recipe_id'],
+    }).status_code == 400
+    created = client.post('/api/areas/creamery/batches', headers=headers(staff), json={
+        **record, 'recipe_template_id': template['recipe_id'],
+    })
+    assert created.status_code == 201, created.json
+    batch_id = created.json['id']
+
+    revised_template = save_template('Synthetic curd cheese', 'Synthetic goat milk', 'Synthetic curd recipe',
+                                     template['template_key'], 1, 'Synthetic revised template')
+    assert revised_template['version'] == 2
+    detail = client.get(f'/api/areas/creamery/batches/{batch_id}', headers=headers(staff)).json
+    assert detail['versions'][0]['recipe_template_id'] == template['recipe_id']
+    assert detail['versions'][0]['record']['milk_lot'] == 'SYNTH-MILK-LOT-001'
+    assert detail['versions'][0]['record']['number_of_cheeses'] == 3
+    assert client.post(f'/api/areas/creamery/batches/{batch_id}/versions', headers=headers(staff), json={
+        'base_version': 1, 'record': record,
+    }).status_code == 400
+    corrected = {**record, 'status': 'awaiting_review'}
+    correction = client.post(f'/api/areas/creamery/batches/{batch_id}/versions', headers=headers(staff), json={
+        'base_version': 1, 'record': corrected, 'correction_reason': 'Synthetic version correction',
+    })
+    assert correction.status_code == 201 and correction.json['version'] == 2
+    detail = client.get(f'/api/areas/creamery/batches/{batch_id}', headers=headers(staff)).json
+    assert len(detail['versions']) == 2 and detail['versions'][0]['recipe_template_id'] == template['recipe_id']
+    assert detail['versions'][1]['correction_reason'] == 'Synthetic version correction'
+    assert client.post(f'/api/areas/creamery/batches/{batch_id}/reviews', headers=headers(staff), json={
+        'outcome': 'reviewed', 'comments': 'Unauthorised test review',
+    }).status_code == 403
+    reviewed = client.post(f'/api/areas/creamery/batches/{batch_id}/reviews', headers=headers(admin), json={
+        'outcome': 'requires_follow_up', 'comments': 'Synthetic owner review finding',
+    })
+    assert reviewed.status_code == 201
+    detail = client.get(f'/api/areas/creamery/batches/{batch_id}', headers=headers(staff)).json
+    assert detail['reviews'][0]['outcome'] == 'requires_follow_up'
+
+    monkeypatch.setenv('FOOD_HUB_ARCHIVE_DIR', str(tmp_path/'inspection-folder'))
+    archived = client.post('/api/areas/creamery/archives/generate', headers=headers(admin), json={
+        'document_type': 'creamery_makesheet', 'source_record_id': batch_id, 'source_version': 2,
+    })
+    assert archived.status_code == 201, archived.json
+    pdf = client.get(f"/api/archives/{archived.json['id']}/download", headers=headers(admin))
+    assert pdf.status_code == 200 and pdf.data.startswith(b'%PDF-1.4')
+    assert hashlib.sha256(pdf.data).hexdigest() == archived.json['sha256']
+    assert archived.json['version'] == 1
+    pdf_text = b' '.join(re.findall(rb'\((.*?)\) Tj', pdf.data))
+    for visible in (b'SYNTH-V2H-001', b'Synthetic curd cheese', b'SYNTH-MILK-LOT-001',
+                    b'SYNTH-CULTURE-LOT-001', b'31.4 C', b'6.35 pH', b'Manager review:',
+                    b'requires_follow_up', b'Synthetic owner review finding', b'Synthetic rind treatment',
+                    b'Synthetic version correction'):
+        assert visible in pdf_text
+    assert client.post('/api/areas/bistro-foh/archives/generate', headers=headers(admin), json={
+        'document_type': 'creamery_makesheet', 'source_record_id': batch_id, 'source_version': 2,
+    }).status_code == 404

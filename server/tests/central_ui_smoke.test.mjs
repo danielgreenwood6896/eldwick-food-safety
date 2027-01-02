@@ -142,6 +142,30 @@ test('licensing tools are Bistro-scoped with gated incident fields and archived 
   assert.match(styles,/\.licensing-categories\{display:flex;flex-wrap:wrap/);
 });
 
+test('Creamery makesheets are area-scoped, recipe-specific, traceable and archivable',async()=>{
+  const [script,styles]=await Promise.all([
+    readFile(new URL('../../js/central.js',import.meta.url),'utf8'),
+    readFile(new URL('../../css/central.css',import.meta.url),'utf8')
+  ]);
+  assert.match(script,/S\.area==='creamery'\?\[\['makesheets','Makesheets & Batches'\]\]/);
+  assert.match(script,/S\.screen==='makesheets'&&area==='creamery'/);
+  assert.match(script,/api\('\/areas\/creamery\/makesheet-templates'\)/);
+  assert.match(script,/id="creamery-template-form"/);
+  assert.match(script,/id="batch-recipe-template"/);
+  assert.match(script,/name="milk_lot"/);
+  assert.match(script,/data-actual-lot/);
+  assert.match(script,/actual-temperature/);
+  assert.match(script,/name="number_of_cheeses"/);
+  assert.match(script,/data-document-type="creamery_makesheet"/);
+  assert.match(script,/creamery-batch-review-form/);
+  assert.match(script,/details class="batch-stage"/);
+  assert.match(script,/details class="batch-ingredient"/);
+  assert.match(script,/function hydrateBatchCorrectionForms/);
+  assert.match(script,/name="correction_reason"/);
+  assert.match(script,/if\(S\.screen==='makesheets'\)hydrateBatchCorrectionForms\(\)/);
+  assert.match(styles,/\.creamery-makesheets/);
+});
+
 test('completed checklist answers are readable to staff with technical details restricted to managers',async()=>{
   const [script,styles,smoke]=await Promise.all([
     readFile(new URL('../../js/central.js',import.meta.url),'utf8'),

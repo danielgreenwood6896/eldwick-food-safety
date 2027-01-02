@@ -27,7 +27,7 @@ DEMO_GET_ENDPOINTS = {
     'licensing.configuration', 'licensing.register',
     'accountability.weekly_reviews', 'accountability.four_weekly_reviews',
     'creamery_batches.get_batch_configuration', 'creamery_batches.list_batches',
-    'creamery_batches.get_batch',
+    'creamery_batches.get_batch', 'creamery_batches.list_makesheet_templates',
 }
 
 def now():
@@ -134,6 +134,8 @@ def create_app(config=None):
     upgrade3h(conn)
     from .migration3i import upgrade as upgrade3i
     upgrade3i(conn)
+    from .migration3j import upgrade as upgrade3j
+    upgrade3j(conn)
     conn.executemany('INSERT OR IGNORE INTO areas(id,name) VALUES(?,?)',AREAS)
     conn.commit(); conn.close()
     app.config['DUMMY_HASH']=PH.hash(token())
