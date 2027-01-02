@@ -2,6 +2,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
+import server.operations as operations
 from server.tests.test_backend import approve_draft, create_checklist, create_equipment, ctx, headers, question
 
 
@@ -194,7 +195,7 @@ def test_bistro_boh_temperature_row_requires_confirmation_limits_and_rejects_dup
     assert json.loads(row[3])['temperature_c'] == 8.0
 
 
-def test_inline_boh_one_completion_saves_five_temperatures_atomically(ctx):
+def test_inline_boh_one_completion_saves_five_temperatures_atomically(ctx, monkeypatch):
     client = ctx['client']
     owner = ctx['admin']
     reviewer = ctx['second_admin']
@@ -294,6 +295,24 @@ def test_inline_boh_one_completion_saves_five_temperatures_atomically(ctx):
         'data': {'answers': answers, 'temperatures': outside},
     }
     assert client.post('/api/areas/bistro-boh/records', headers=headers(owner), json=unreported_outside).status_code == 400
+    latest = operations.get_latest
+    calls = 0
+
+    def changed_equipment(conn, area, kind):
+        nonlocal calls
+        calls += 1
+        version = latest(conn, area, kind)
+        if calls == 2:
+            conn.execute('UPDATE equipment SET max_c=? WHERE id=?', (2, equipment_ids['Meat Fridge']))
+        return version
+
+    with monkeypatch.context() as patch:
+        patch.setattr(operations, 'get_latest', changed_equipment)
+        stale = client.post('/api/areas/bistro-boh/records', headers=headers(owner), json=payload)
+        assert stale.status_code == 409
+    with sqlite3.connect(ctx['path']) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM records WHERE activity='temperature'").fetchone()[0] == 0
+
     saved = client.post('/api/areas/bistro-boh/records', headers=headers(owner), json=payload)
     assert saved.status_code == 201, saved.json
     assert saved.json['passed'] is True
@@ -310,6 +329,49 @@ def test_inline_boh_one_completion_saves_five_temperatures_atomically(ctx):
     assert len(saved_temperatures) == 5
     assert {row['data']['equipment_name_at_reading'] for row in saved_temperatures} == set(equipment_ids)
     assert {round(row['data']['temperature_c'], 1) for row in saved_temperatures} >= {-18.6, -19.2}
+    opening = next(row for row in rows if row['id'] == saved.json['id'])
+    assert opening['equipment_id'] is None
+    assert opening['reading_day'] is None
+
+    closing_questions = [
+        {**question, 'temperature_period': 'closing' if index == 1 else None}
+        for index, question in enumerate(questions)
+    ]
+    draft = client.post(
+        '/api/areas/bistro-boh/checklists/closing',
+        headers=headers(owner),
+        json={'base_version': 0, 'questions': closing_questions, 'change': 'Fictional closing proposal'},
+    )
+    assert draft.status_code == 202
+    closing_version = approve_draft(client, 'bistro-boh', draft.json['id'], owner, reviewer)
+    exception = {
+        'problem': 'Fictional warm fridge',
+        'affected': 'Fictional equipment',
+        'follow_up': 'Recheck temperature',
+        'follow_up_status': 'outstanding',
+    }
+    outside[0] = {**outside[0], 'exception': exception, 'corrective_action': 'Investigate the unit'}
+    closing_payload = {
+        'activity': 'closing',
+        'checklist_version_id': closing_version['id'],
+        'submission_id': 'fictional-inline-closing-exception',
+        'data': {'answers': answers, 'temperatures': outside, 'exception': exception},
+        'corrective_action': 'See individual corrective action',
+    }
+    closing = client.post('/api/areas/bistro-boh/records', headers=headers(owner), json=closing_payload)
+    assert closing.status_code == 201, closing.json
+    assert closing.json['passed'] is False
+    rows = client.get(
+        '/api/areas/bistro-boh/records',
+        headers=headers(owner),
+        query_string={'from': today, 'to': today},
+    ).json['records']
+    failed_reading = next(row for row in rows if row['activity'] == 'temperature'
+                          and row['reading_period'] == 'closing'
+                          and row['equipment_id'] == equipment_ids['Meat Fridge'])
+    assert failed_reading['passed'] == 0
+    assert failed_reading['data']['exception']['follow_up_status'] == 'outstanding'
+    assert len([row for row in rows if row['activity'] == 'temperature']) == 10
 
     missing = {**payload, 'submission_id': 'fictional-inline-opening-missing', 'data': {'answers': answers, 'temperatures': temperatures[:4]}}
     assert client.post('/api/areas/bistro-boh/records', headers=headers(owner), json=missing).status_code == 400

@@ -27,7 +27,7 @@ async function api(path, method='GET', payload) {
 function chrome() {
   if(!S.user){$('#account').innerHTML='';$('#nav').hidden=true;$('#nav').innerHTML='';return;}
   $('#account').innerHTML=`<div><b>${e(S.user.display_name)}</b><small> · ${e(S.user.role.toUpperCase())}</small></div><label>Area<select id="area-select" aria-label="Operational area"><option value="">Select an area</option>${S.user.areas.map(a=>`<option value="${e(a)}" ${a===S.area?'selected':''}>${e(label(a))}</option>`).join('')}</select></label><button class="btn small" data-action="logout">Log out</button>`;
-  const links=[['today',"Today's Diary"],['record','New record'],['records','Records & Reports'],...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer?[['four-weekly-reviews','Four-week review']]:[])];
+  const links=[['today',"Today's Diary"],...(canWrite()?[['record','New record']]:[['checklists','Checklists']]),['records','Records & Reports'],...(isManager()?[['admin','Administration']]:[]),...(S.user.overall_review_officer?[['four-weekly-reviews','Four-week review']]:[])];
   $('#nav').hidden=false;$('#nav').innerHTML=links.map(([id,name])=>`<a href="#${id}" data-screen="${id}" class="${(S.screen===id||id==='records'&&S.screen==='report')?'on':''}">${name}</a>`).join('');
 }
 function loginView() {
@@ -440,7 +440,7 @@ function checklistForm(kind,version,questions){
     const linkedReadingsReady=true;
     return `<fieldset class="question-row checklist-item" data-question="${i}" data-problem-active="false"><legend><b>${e(q.text)}</b></legend>${q.instructions?`<p>${e(q.instructions)}</p>`:''}
     ${q.temperature_period?bohInlineTemperatureSection(q.temperature_period):''}
-    <div class="checklist-item-actions"><button class="btn checklist-mark-complete" type="button" data-action="checklist-toggle-complete" data-completed="false" data-eligible="${isEligible(q)}" data-temperature-ready="${linkedReadingsReady}" aria-pressed="false" ${linkedReadingsReady?'':'disabled'}>Mark complete</button><button class="btn danger" type="button" data-action="checklist-toggle-problem" aria-expanded="false">Report a problem</button></div>
+    <div class="checklist-item-actions"><button class="btn primary checklist-mark-complete" type="button" data-action="checklist-toggle-complete" data-completed="false" data-eligible="${isEligible(q)}" data-temperature-ready="${linkedReadingsReady}" aria-pressed="false" ${linkedReadingsReady?'':'disabled'}>Mark complete</button><button class="btn danger" type="button" data-action="checklist-toggle-problem" aria-expanded="false">Report a problem</button></div>
     ${q.temperature?`<label class="field"><span>Measured temperature (°C) · required${q.min!==null||q.max!==null?` · approved range ${q.min===null?'—':e(q.min)} to ${q.max===null?'—':e(q.max)} °C`:''}</span><input type="number" step="any" inputmode="decimal" data-temperature required></label>`:''}
     ${q.note?'<label class="field"><span>Explanatory note · required by this approved check</span><textarea data-note maxlength="2000" required></textarea></label>':''}
     ${q.photo?'<label class="field"><span>Photograph · required by this approved check (PNG, JPEG, GIF or WebP; max 2 MB)</span><input type="file" data-photo accept="image/png,image/jpeg,image/gif,image/webp" required></label>':''}
@@ -455,7 +455,7 @@ function checklistForm(kind,version,questions){
   </fieldset>`;
   }).join('');
   return `<form class="checklist-entry-form" data-kind="${e(kind)}" data-version="${e(version.id)}" data-question-count="${questions.length}">
-    <div class="checklist-toolbar"><button class="btn" type="button" data-action="checklist-mark-all" ${eligible?'':'disabled'}>Mark all routine checks complete</button><output class="checklist-progress" aria-live="polite">0 of ${questions.length} checks marked complete</output></div>
+    <div class="checklist-toolbar"><button class="btn primary" type="button" data-action="checklist-mark-all" ${eligible?'':'disabled'}>Mark all routine checks complete</button><output class="checklist-progress" aria-live="polite">0 of ${questions.length} checks marked complete</output></div>
     ${fields}<button class="btn primary checklist-submit" type="submit">Complete Checks</button>
   </form>`;
 }
@@ -631,7 +631,7 @@ async function render(){
     else if(S.screen==='admin'&&isManager()) html=administrationView();
     else if(S.screen==='weekly-reviews'&&isManager()) html=await weeklyReviewView(area);
     else if(S.screen==='overall-officers'&&S.user.role==='admin') html=await overallOfficersView();
-    else if(S.screen==='checklists'&&isManager()) html=await checklistView(area);
+    else if(S.screen==='checklists') html=await checklistView(area);
     else if(S.screen==='record') html=await recordView(area);
     else if(S.screen==='incidents'&&isManager()) html=await incidentView(area);
     else if(S.screen==='approvals'&&isManager()) html=await approvalsView(area);

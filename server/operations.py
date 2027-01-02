@@ -555,11 +555,6 @@ def add_record(area):
                 return fail('Corrective action is required for every failed checklist item')
             if answer_failed:
                 failed_items.append(answer)
-        if area=='deli':
-            if not result and (not valid_diary_exception(payload.get('exception')) or not string(action,2000)): return fail('Problem details and corrective action are required')
-            if result and 'exception' in payload: return fail('Satisfactory checks cannot include problem details')
-        elif result and 'exception' in payload:
-            return fail('Satisfactory checks cannot include problem details')
         inline_temperatures=[]
         if area=='bistro-boh':
             temperatures=payload.get('temperatures')
@@ -608,6 +603,10 @@ def add_record(area):
                     'exception':exception,
                     'corrective_action':corrective,
                 })
+        if area=='deli' and not result and (not valid_diary_exception(payload.get('exception')) or not string(action,2000)):
+            return fail('Problem details and corrective action are required')
+        if result and 'exception' in payload:
+            return fail('Satisfactory checks cannot include problem details')
     elif activity=='temperature':
         allowed_fields={'equipment_id','temperature_c'}|({'exception'} if area in ('deli','bistro-boh') else set())
         if area=='bistro-boh':
@@ -666,11 +665,13 @@ def add_record(area):
                     for inline in inline_temperatures:
                         equipment=inline['equipment']
                         slot=conn.execute(
-                            'SELECT slot_id FROM bistro_boh_temperature_slots WHERE equipment_id=? AND confirmed=1',
+                            'SELECT s.slot_id,s.equipment_id,e.id,e.name,e.min_c,e.max_c,e.category,e.active,e.config_version_id '
+                            'FROM bistro_boh_temperature_slots s JOIN equipment e ON e.id=s.equipment_id '
+                            'WHERE s.equipment_id=? AND s.confirmed=1',
                             (equipment['id'],),
                         ).fetchone()
-                        if not slot:
-                            conn.rollback();return fail(f'Equipment row is not confirmed for {equipment["name"]}',409)
+                        if not slot or dict(slot)!=dict(equipment):
+                            conn.rollback();return fail(f'Equipment configuration changed for {equipment["name"]}; refresh',409)
                         if conn.execute(
                             'SELECT 1 FROM records WHERE area_id=? AND activity=\'temperature\' AND equipment_id=? AND temperature_slot_id=? AND reading_day=? AND reading_period=?',
                             (area,equipment['id'],slot['slot_id'],reading_day,period),
@@ -699,6 +700,8 @@ def add_record(area):
                             submitted_at=conn.execute('SELECT submitted_at FROM records WHERE id=?',(temperature_id,)).fetchone()['submitted_at']
                             capture_exception_alert(conn,area,temperature_id,'temperature',g.user['display_name'],submitted_at,temperature_payload,inline['corrective_action'].strip())
                         audit(conn,g.user['id'],'record_created',temperature_id,area,{'activity':'temperature','linked_checklist':ident,'passed':inline['passed']})
+                    equipment=None
+                    reading_day=None
         conn.execute(
             'INSERT INTO records(id,area_id,activity,user_id,display_name,passed,corrective_action,equipment_id,checklist_version_id,data,reading_day,reading_period,temperature_slot_id,submission_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (ident,area,activity,g.user['id'],g.user['display_name'],int(result),action.strip(),equipment['id'] if equipment else None,version['id'] if version else None,dump(payload),reading_day,reading_period,temperature_slot_id,submission_id),

@@ -91,6 +91,16 @@ These controls depend on the configured markers and fields; unmarked controls
 and unrelated metadata are not automatically reviewed. This remains a
 development system and is not approved for real safety management.
 
+For proposed practice defaults, the FSA recommends setting fridges at 5°C or
+below to help keep chilled food at or below 8°C (the applicable legal requirement
+in England, Wales and Northern Ireland). The FSA describes -18°C or colder as
+good practice for frozen food. Product-specific requirements and the approved
+procedure still apply. An equipment display reading alone does not establish
+food safety. These are references, not automatically approved equipment limits;
+an independent authorised reviewer must approve each applicable configuration.
+See the FSA's [chilled storage guidance](https://assets.publishing.service.gov.uk/media/69cabdf494c191d28596ed76/sfbb-retailers-chilled-storage.pdf)
+and [temperature guidance](https://assets.publishing.service.gov.uk/media/69cabf1976f83be521bb3ddc/sfbb-retailers-management-04-prove-it.pdf).
+
 ### Private background worker
 
 `python -m server.job3d_runner --once` evaluates one tick; omit `--once` for a
